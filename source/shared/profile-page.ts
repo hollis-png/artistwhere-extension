@@ -65,6 +65,8 @@ const RULES: Record<string, Rule> = {
   'artstation.com': (_u, _h, s) => oneAccountSegment(s),
   'linktr.ee': (_u, _h, s) => oneAccountSegment(s),
   // 語系前綴有 en、ja 這種兩個字母，也有 zh-tw、zh-cn 這種帶地區的；只有語系（lit.link/zh-tw）不是任何人的頁面
+  // 瑪修瑪洛（Marshmallow）提問箱：只有 /<帳號> 是個人頁，首頁、登入、說明等不是
+  'marshmallow-qa.com': (_u, _h, s) => s.length === 1 && /^[\w-]{3,40}$/.test(s[0]) && !MARSHMALLOW_RESERVED.has(s[0].toLowerCase()),
   'lit.link': (_u, _h, s) => !(s.length === 1 && LIT_LINK_LOCALE.test(s[0])) && oneAccountSegment(s.length === 2 && LIT_LINK_LOCALE.test(s[0]) ? s.slice(1) : s),
   'portaly.cc': (_u, _h, s) => oneAccountSegment(s),
   'potofu.me': (_u, _h, s) => oneAccountSegment(s),
@@ -82,6 +84,7 @@ const RULES: Record<string, Rule> = {
 };
 
 /** 已知「不是個人主頁」的巴哈其他子網域（討論板、動畫瘋…），整個網域都不放行。 */
+const MARSHMALLOW_RESERVED = new Set(['login', 'signup', 'sign_in', 'sign_up', 'about', 'help', 'terms', 'privacy', 'faq', 'users', 'messages', 'settings', 'explore', 'search', 'ranking', 'api', 'inquiry']);
 const LIT_LINK_LOCALE = /^[a-z]{2}(?:-[a-z]{2,4})?$/i;
 const BAHAMUT_NON_HOME = /^(?:www|forum|ani|acg|user|m|gnn|wall|haha|guild|i)\.gamer\.com\.tw$|^gamer\.com\.tw$/;
 

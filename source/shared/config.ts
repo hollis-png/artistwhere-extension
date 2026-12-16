@@ -75,8 +75,10 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
       { host: 'jvid.com', firstSegments: ['v'] },
       { host: 'dmm.co.jp', exactPaths: ['/dc/doujin'] },
       { host: 'melonbooks.co.jp', contains: ['/detail/'] },
+      { host: 'mastodon.social', firstSegments: ['css', 'about', 'explore', 'auth', 'public', 'terms', 'privacy', 'invite'] },
     ],
-    officials: ['plurk.com/clibo', 'facebook.com/artstationhq', 'facebook.com/behance', 'instagram.com/artstationhq', 'twitter.com/artstationhq', 'x.com/artstationhq', 'instagram.com/behance'],
+    officials: ['plurk.com/clibo', 'facebook.com/artstationhq', 'facebook.com/behance', 'instagram.com/artstationhq', 'twitter.com/artstationhq', 'x.com/artstationhq', 'instagram.com/behance', // 瑪修瑪洛（Marshmallow）官方帳號：每個人的提問箱頁尾都有，不是繪師的
+    'x.com/marshmallow_qa', 'twitter.com/marshmallow_qa', 'bsky.app/profile/marshmallow', 'bsky.app/profile/marshmallow.bsky.social', 'instagram.com/marshmallow_qa_com', 'threads.net/@marshmallow_qa_com', 'threads.com/@marshmallow_qa_com', 'mastodon.social/@marshmallow_qa'],
   },
   categories: [
     { id: 'social', label: '社群帳號', emoji: '🎨', domains: [
@@ -169,6 +171,12 @@ const LANG_PREFIX = new Set(['en', 'zh', 'zh_tw', 'ja', 'ko']);
  * 這個網址是不是「不是帳號」（商品頁、貼文、雲端硬碟、網站首頁…）。規則來自 cfg，跟伺服器的過濾一致；
  * 擴充用它把這類連結歸到「非帳號」並預設不勾選。
  */
+/** 這個網域是不是已知的社群／贊助／影音／連結整合平台（頁尾裡這類連結照收，其他網站的頁尾連結不收）。 */
+export function isKnownLinkHost(host: string, cfg: ExtensionConfig): boolean {
+  const h = host.replace(/^www\./, '').toLowerCase();
+  return cfg.categories.some(c => c.domains.some(d => h === d || h.endsWith('.' + d)));
+}
+
 export function isNonAccountByRules(url: string, cfg: ExtensionConfig): boolean {
   const raw = url.trim();
   if (/[<>\s]/.test(raw) || /:$/.test(raw)) return true;

@@ -1,5 +1,5 @@
 import type { ProfileData } from '../shared/types';
-import { DEFAULT_CONFIG, readCachedConfig, type ExtensionConfig } from '../shared/config';
+import { DEFAULT_CONFIG, readCachedConfig, isKnownLinkHost, type ExtensionConfig } from '../shared/config';
 import { sameSite } from '../shared/site';
 
 // 雜訊網域與假名稱由網站端下發，彈出視窗負責更新快取；沒有快取就用內建預設
@@ -43,6 +43,8 @@ function genericLinks(currentHost: string): string[] {
       // 同一個網站的其他子網域（home.gamer.com.tw 頁面裡的 user./mailbox.gamer.com.tw 登入、導覽連結）也不是這個人的連結
       if (sameSite(host, currentHost)) return;
       if (cfg.noiseDomains.some(d => host.includes(d))) return;
+      // 頁尾、導覽列裡的連結多半是網站自己的（官方帳號、條款、App 下載）；只有已知的社群與贊助平台才照收，個人網站把社群放頁尾時不會漏
+      if (a.closest('footer, nav, [role="contentinfo"], [role="navigation"]') && !isKnownLinkHost(host, cfg)) return;
       const ext = u.pathname.split('.').pop()?.toLowerCase() ?? '';
       if (['png','jpg','jpeg','gif','webp','css','js','svg','woff','woff2'].includes(ext)) return;
       if (u.pathname === '/' || u.pathname === '') return;
