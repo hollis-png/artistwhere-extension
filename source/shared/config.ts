@@ -57,20 +57,23 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
     'help.instagram.com', 'about.instagram.com', 'about.meta.com',
     'piliapp.com',
   ],
-  placeholderNames: ['threads', 'instagram', 'facebook', 'tiktok', 'log in', 'login', 'sign in', '登入'],
+  placeholderNames: ['threads', 'instagram', 'facebook', 'tiktok', 'log in', 'login', 'sign in', '登入', '服務'],
   nonAccount: {
-    hosts: ['drive.google.com', 'docs.google.com', 'forms.gle', 'myship.7-11.com.tw', 'goo.gl', 's.shopee.tw', 'gmail.com', 'ecpay.com.tw', 'opay.tw'],
+    hosts: ['drive.google.com', 'docs.google.com', 'forms.gle', 'myship.7-11.com.tw', 'goo.gl', 's.shopee.tw', 'gmail.com', 'ecpay.com.tw', 'opay.tw', 'payment.opay.tw', 'deerdonate.herokuapp.com', 'streamlabs.com', 'paypal.com', 'paypal.me', 'pont.co', 'bento.me', 'emojipedia.org', 'wikipedia.org', 'en.wikipedia.org', 'zh.wikipedia.org', 'ja.wikipedia.org'],
     rules: [
       { host: 'line.me', firstSegments: ['oauth2'], contains: ['/r/msg', '/r/share'] },
       { host: 'store.line.me', contains: ['/stickershop/product/', '/emojishop/product/', '/themeshop/product/'] },
       { host: 'x.com', segments: ['status', 'intent', 'share', 'hashtag', 'search'], contains: ['favicon'] },
       { host: 'twitter.com', segments: ['status', 'intent', 'share', 'hashtag', 'search'], contains: ['favicon'] },
       { host: 'instagram.com', firstSegments: ['p', 'reel', 'reels', 'explore', 'stories', 'tv'] },
-      { host: 'facebook.com', firstSegments: ['events', 'sharer', 'posts', 'photo', 'photos', 'watch', 'story.php', 'permalink.php'], contains: ['/share/p/', '/share/v/', '/share/r/'] },
+      { host: 'facebook.com', firstSegments: ['events', 'sharer', 'posts', 'photo', 'photos', 'watch', 'story.php', 'permalink.php', 'docs', 'help', 'policies', 'legal', 'privacy', 'terms'], contains: ['/share/p/', '/share/v/', '/share/r/'] },
       { host: 'youtube.com', firstSegments: ['embed', 'watch', 'shorts', 'playlist', 'results', 'live'] },
       { host: 'youtu.be', anyPath: true },
       { host: 'pixiv.net', firstSegments: ['artworks', 'tags', 'novel', 'ranking'], skipLang: true },
       { host: 'myacg.com.tw', contains: ['goods_detail'] },
+      { host: 'shopee.tw', firstSegments: ['product', 'search', 'cart', 'buyer', 'm', 'mall', 'user'], contains: ['-i.'] },
+      { host: 'ruten.com.tw', firstSegments: ['goods', 'item', 'find', 'user', 'cart'] },
+      { host: 'ko-fi.com', firstSegments: ['s', 'c', 'i', 'post', 'shop', 'home', 'gold', 'explore', 'manage', 'account', 'gallery', 'commissions'] },
       { host: 'dlsite.com', contains: ['/work/'] },
       { host: 'jvid.com', firstSegments: ['v'] },
       { host: 'dmm.co.jp', exactPaths: ['/dc/doujin'] },
@@ -84,23 +87,23 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
     { id: 'social', label: '社群帳號', emoji: '🎨', domains: [
       'twitter.com', 'x.com', 'facebook.com', 'fb.com', 'instagram.com', 'threads.com', 'threads.net',
       'plurk.com', 'bsky.app', 'misskey.io', 'pawoo.net', 'mastodon.social', 'tumblr.com',
-      'pixiv.net', 'pixiv.me', 'home.gamer.com.tw', 'gamer.com.tw',
+      'pixiv.net', 'pixiv.me', 'home.gamer.com.tw', 'gamer.com.tw', 'deviantart.com', 'vocus.cc', 'weibo.com', 'weibo.cn',
     ] },
     { id: 'subscribe', label: '贊助/訂閱', emoji: '💰', domains: [
-      'fanbox.cc', 'fantia.jp', 'ganknow.com', 'patreon.com', 'ko-fi.com', 'buymeacoffee.com', 'ci-en.dlsite.com', 'ci-en.net',
+      'fanbox.cc', 'fantia.jp', 'ganknow.com', 'patreon.com', 'ko-fi.com', 'buymeacoffee.com', 'ci-en.dlsite.com', 'ci-en.net', 'vgen.co', 'onlyfans.com',
     ] },
     { id: 'shop', label: '通販/賣場', emoji: '🛒', domains: [
       'myacg.com.tw', 'doujin.com.tw', 'booth.pm', 'clibo.tw', 'furuke.com', 'skeb.jp',
-      'dlsite.com', 'dmm.co.jp', 'dmm.com', 'gumroad.com', 'melonbooks.co.jp', 'cxc.today', 'shopee.tw', 'otaku-eden.com',
+      'dlsite.com', 'dmm.co.jp', 'dmm.com', 'gumroad.com', 'melonbooks.co.jp', 'cxc.today', 'shopee.tw', 'ruten.com.tw', 'otaku-eden.com',
     ] },
     { id: 'media', label: '直播/影音', emoji: '🎬', domains: [
-      'youtube.com', 'youtu.be', 'twitch.tv', 'nekolive.net', 'soundcloud.com', 'bilibili.com', 'tiktok.com',
+      'youtube.com', 'youtu.be', 'twitch.tv', 'nekolive.net', 'soundcloud.com', 'bilibili.com', 'tiktok.com', 'nicovideo.jp',
     ] },
     { id: 'aggregator', label: '連結整合', emoji: '🔗', domains: [
-      'linktr.ee', 'lit.link', 'portaly.cc', 'potofu.me', 'solo.to', 'taplink.cc', 'fanme.link',
+      'linktr.ee', 'lit.link', 'portaly.cc', 'potofu.me', 'solo.to', 'taplink.cc', 'fanme.link', 'linkbio.co', 'instabio.cc', 'linkby.tw', 'linkpota.to', 'linkr.bio', 'piku.page', 'twpf.jp',
     ] },
     { id: 'community', label: '社群/通訊', emoji: '💬', domains: [
-      'discord.gg', 'discord.com', 'line.me', 'lin.ee', 'clusters.tw',
+      'discord.gg', 'discord.com', 'line.me', 'lin.ee', 'clusters.tw', 'marshmallow-qa.com', 't.me', 'telegram.me',
     ] },
   ],
 };
@@ -143,7 +146,8 @@ function nonAccountConfig(raw: unknown): NonAccountConfig | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const hosts = stringList(r.hosts, s => DOMAIN.test(s));
-  const officials = stringList(r.officials, s => /^[a-z0-9.-]+\/[\w.\-]+$/.test(s));
+  // 路徑可以有多層與 @（bsky.app/profile/marshmallow、threads.net/@marshmallow_qa_com）；格式太嚴會讓整組非帳號規則被丟掉、永遠用內建的
+  const officials = stringList(r.officials, s => /^[a-z0-9.-]+(?:\/[\w.\-@]+)+$/.test(s));
   if (!hosts || !officials || !Array.isArray(r.rules) || r.rules.length > 100) return null;
   const rules: NonAccountRule[] = [];
   for (const x of r.rules) {

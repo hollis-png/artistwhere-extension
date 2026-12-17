@@ -35,12 +35,15 @@ function subdomainRoot(host: string, base: string, segs: string[], notShop: stri
 
 type Rule = (u: URL, host: string, segs: string[]) => boolean;
 
+const TWITCH_TABS = new Set(['about', 'videos', 'schedule', 'clips', 'home', 'followers', 'following']);
+
 const RULES: Record<string, Rule> = {
   'x.com': (_u, _h, s) => (oneAccountSegment(s, 2) && (s.length === 1 || X_TABS.has(s[1].toLowerCase()))) && /^\w{1,15}$/.test(s[0]),
   'twitter.com': (u, h, s) => RULES['x.com'](u, h, s),
   'pixiv.net': (_u, _h, s) => (s[0] && /^[a-z]{2}$/.test(s[0]) ? s.slice(1) : s)[0] === 'users' && /^\d+$/.test((s[0] === 'users' ? s : s.slice(1))[1] ?? ''),
   'fanbox.cc': (_u, h, s) => (h === 'www.fanbox.cc' ? s.length === 1 && s[0].startsWith('@') : subdomainRoot(h, 'fanbox.cc', s)),
-  'facebook.com': (u, _h, s) => (s[0] === 'profile.php' ? s.length === 1 && /^\d{5,}$/.test(u.searchParams.get('id') ?? '') : oneAccountSegment(s)),
+  // 新式個人頁 /p/名稱-數字ID（Facebook 專頁與沒有自訂網址的帳號）也是個人頁，網站端會把它與 profile.php?id= 視為同一個帳號
+  'facebook.com': (u, _h, s) => (s[0] === 'profile.php' ? s.length === 1 && /^\d{5,}$/.test(u.searchParams.get('id') ?? '') : s[0]?.toLowerCase() === 'p' ? s.length === 2 && /(?:^|-)\d{8,}$/.test(s[1]) : s[0]?.toLowerCase() === 'people' ? s.length === 3 && /^\d{8,}$/.test(s[2]) : oneAccountSegment(s)),
   'instagram.com': (_u, _h, s) => oneAccountSegment(s),
   'bsky.app': (_u, _h, s) => s.length === 2 && s[0] === 'profile',
   'threads.com': (_u, _h, s) => s.length === 1 && /^@[\w.]+$/.test(s[0]),
@@ -48,14 +51,15 @@ const RULES: Record<string, Rule> = {
   'tiktok.com': (_u, _h, s) => s.length === 1 && /^@[\w.]+$/.test(s[0]),
   'youtube.com': (_u, _h, s) =>
     (/^@[^/]+$/.test(s[0] ?? '') && s.length <= 2) || (['channel', 'c', 'user'].includes(s[0]) && s.length >= 2 && s.length <= 3),
-  'twitch.tv': (_u, _h, s) => oneAccountSegment(s),
+  // 頻道頁的分頁（/about、/videos…）還是同一個頻道；網站端的比對會把它們收成同一個帳號
+  'twitch.tv': (_u, _h, s) => oneAccountSegment(s, 2) && (s.length === 1 || TWITCH_TABS.has(s[1].toLowerCase())),
   'plurk.com': (_u, _h, s) => oneAccountSegment(s),
   'weibo.com': (_u, _h, s) => (s.length === 2 && s[0] === 'u' && /^\d+$/.test(s[1])) || (s.length === 2 && s[0] === 'n') || (s.length === 1 && /^\d{5,}$/.test(s[0])),
   'bilibili.com': (_u, h, s) => h === 'space.bilibili.com' && s.length >= 1 && /^\d+$/.test(s[0]),
   'skeb.jp': (_u, _h, s) => s.length === 1 && /^@\w+$/.test(s[0]),
   'ci-en.net': (_u, _h, s) => s.length === 2 && s[0] === 'creator' && /^\d+$/.test(s[1]),
   'ci-en.dlsite.com': (u, h, s) => RULES['ci-en.net'](u, h, s),
-  'patreon.com': (_u, _h, s) => (s.length === 2 && s[0] === 'c') || (s.length === 1 && !SINGLE_SEGMENT_RESERVED.has(s[0].toLowerCase())),
+  'patreon.com': (_u, _h, s) => (s.length === 2 && (s[0] === 'c' || s[0] === 'cw')) || (s.length === 1 && !SINGLE_SEGMENT_RESERVED.has(s[0].toLowerCase())),
   'fantia.jp': (_u, _h, s) => s.length === 2 && s[0] === 'fanclubs' && /^\d+$/.test(s[1]),
   'ko-fi.com': (_u, _h, s) => oneAccountSegment(s),
   'tumblr.com': (_u, h, s) => (h === 'www.tumblr.com' ? oneAccountSegment(s) : subdomainRoot(h, 'tumblr.com', s)),
@@ -78,7 +82,7 @@ const RULES: Record<string, Rule> = {
   'misskey.io': (u, h, s) => RULES['mastodon.social'](u, h, s),
   // 巴哈小屋：只有首頁（?owner= 或 /帳號）。創作、動態、好友等子頁（index_creation.php…）不是主頁
   'home.gamer.com.tw': (u, _h, s) =>
-    (s.length === 1 && /^(?:homeindex\.php|profile\.php)$/i.test(s[0]) && !!u.searchParams.get('owner')) ||
+    (s.length === 1 && /^(?:homeindex\.php|profile\.php|creation\.php)$/i.test(s[0]) && !!u.searchParams.get('owner')) ||
     (s.length === 2 && s[0].toLowerCase() === 'profile' && s[1].toLowerCase() === 'index.php' && !!u.searchParams.get('owner')) ||
     (s.length === 1 && /^[\w-]+$/.test(s[0]) && !/\.php$/i.test(s[0])),
 };

@@ -1,4 +1,6 @@
 import type { ProfileData } from '../shared/types';
+import { registerSingleListener } from '../shared/single-listener';
+import { stripParams } from '../shared/strip-params';
 
 const MAIL_HOSTS = new Set([
   'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.com.tw', 'outlook.com', 'hotmail.com',
@@ -13,6 +15,8 @@ function extractFacebookProfile(): ProfileData | null {
     '全部', 'All',
   ]);
   const pathName = window.location.pathname.replace(/\//g, '').split('?')[0];
+  // 新式個人頁網址 /p/名稱-數字ID/：路徑是兩段，不能拿 pathName 當連結定位；改用尾端的數字 ID
+  const slugId = /^\/(?:p\/(?:[^/]*-)?|people\/[^/]+\/)(\d{8,})\/?$/.exec(window.location.pathname)?.[1] ?? null;
   let name = '';
 
   // 主要判斷依據：姓名旁邊一定有個指回自己個人頁面的連結（跟頭像用同一個
@@ -28,7 +32,9 @@ function extractFacebookProfile(): ProfileData | null {
   if (pathName) {
     const selfSelector = profileId
       ? `a[href*="profile.php?id=${profileId}"]`
-      : `a[href$="/${pathName}"], a[href*="/${pathName}?"]`;
+      : slugId
+        ? `a[href*="${slugId}"]:is([href*="/p/"], [href*="/people/"])`
+        : `a[href$="/${pathName}"], a[href*="/${pathName}?"]`;
     // 頁籤連結（sk=friends_all「114 位朋友」、sk=about…）與留言作者連結（comment_id=）
     // 也指向本人的個人頁，但文字不是姓名，必須排除。
     const isNameCandidate = (a: Element): boolean => {
@@ -95,8 +101,7 @@ function extractFacebookProfile(): ProfileData | null {
   if (pathName) {
     const selectors = [
       `a[href*="/photo/?fbid="] image`,
-      `a[href$="/${pathName}"] image`,
-      `a[href*="/${pathName}?"] image`,
+      ...(slugId ? [`a[href*="${slugId}"]:is([href*="/p/"], [href*="/people/"]) image`] : [`a[href$="/${pathName}"] image`, `a[href*="/${pathName}?"] image`]),
     ];
     for (const sel of selectors) {
       try {
@@ -116,7 +121,7 @@ function extractFacebookProfile(): ProfileData | null {
   // profile.php?id=123 的 id 就是身分本身，不能像一般網址一樣砍掉 query string
   let profileUrl = profileId
     ? `https://www.facebook.com/profile.php?id=${encodeURIComponent(profileId)}`
-    : window.location.href.split('?')[0].replace(/\/$/, '');
+    : window.location.href.split(/[?#]/)[0].replace(/\/$/, '');
 
   const bioLinks: string[] = [];
   const sectionLabels = ['連結', '聯絡資料', 'Links', 'Contact info'];
@@ -125,7 +130,7 @@ function extractFacebookProfile(): ProfileData | null {
   function cleanUrl(url: string): string {
     try {
       const u = new URL(url);
-      u.searchParams.delete('fbclid');
+      stripParams(u, ['fbclid']);
       return u.toString().replace(/\/$/, '');
     } catch {
       return url;
@@ -134,14 +139,18 @@ function extractFacebookProfile(): ProfileData | null {
 
   function resolveHref(href: string): string | null {
     if (!href || href.startsWith('mailto:')) return null;
-    if (href.includes('l.facebook.com/l.php')) {
+    // 外連轉址有 l.facebook.com 與手機版 lm.facebook.com 兩種
+    if (/^https?:\/\/l[m]?\.facebook\.com\/l\.php/.test(href)) {
       try {
         return new URL(href).searchParams.get('u');
       } catch { return null; }
     }
     if (!href.startsWith('http')) return null;
-    const fbDomains = ['facebook.com', 'fb.com', 'fbcdn.net', 'fb.me'];
-    if (fbDomains.some(d => href.includes(d))) return null;
+    // 主機名稱屬於 Facebook 才排除；網址其他地方出現 fb.com（參數、路徑）的外部連結照收
+    try {
+      const h = new URL(href).hostname.toLowerCase();
+      if (['facebook.com', 'fb.com', 'fbcdn.net', 'fb.me'].some(d => h === d || h.endsWith('.' + d))) return null;
+    } catch { return null; }
     // 簡介裡的電子郵件會被 FB 自動轉成 https://gmail.com 這類連結，不是帳號，
     // 而且會洩漏「此人有留信箱」，直接排除信箱服務網域。
     try {
@@ -210,7 +219,7 @@ function extractFacebookProfile(): ProfileData | null {
   return { name, avatarUrl, profileUrl, bioLinks };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+registerSingleListener('__deadliveFacebookListener', (message, _sender, sendResponse) => {
   if (message.type === 'GET_PROFILE') {
     const data = extractFacebookProfile();
     if (data && !data.avatarUrl && data.bioLinks.length === 0) {

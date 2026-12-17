@@ -1,4 +1,7 @@
 import type { ProfileData } from '../shared/types';
+import { registerSingleListener } from '../shared/single-listener';
+import { readCachedConfig, isNonAccountByRules } from '../shared/config';
+import { stripParams } from '../shared/strip-params';
 
 function resolveIgLink(href: string): string | null {
   try {
@@ -6,12 +9,13 @@ function resolveIgLink(href: string): string | null {
     if (!encoded) return null;
     const u = new URL(encoded);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    ['fbclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'igsh', 'igshid'].forEach(p => u.searchParams.delete(p));
+    stripParams(u, ['fbclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'igsh', 'igshid']);
     return u.toString().replace(/\/$/, '');
   } catch { return null; }
 }
 
 async function extractInstagramProfile(): Promise<ProfileData | null> {
+  const cfg = await readCachedConfig();
   const header = document.querySelector('main header') || document.querySelector('header');
   if (!header) return null;
 
@@ -53,10 +57,13 @@ async function extractInstagramProfile(): Promise<ProfileData | null> {
   const systemPaths = ['explore', 'accounts', 'directory', 'about', 'legal', 'p', 'reel', 'reels', 'stories', 'direct', 'nametag'];
 
   function addLink(url: string) {
-    if (url && !bioLinks.includes(url)) bioLinks.push(url);
+    // Meta 自己的頁面（facebook.com/docs、/help、/policies…）不是繪師的帳號；規則由網站下發，跟網站端的過濾同一份
+    if (url && !isNonAccountByRules(url, cfg) && !bioLinks.includes(url)) bioLinks.push(url);
   }
 
-  function extractLinksFrom(root: Element) {
+  // strict：彈出視窗（多連結清單）裡 Instagram 把繪師放的外部連結都包成 l.instagram.com 轉址，直接寫出來的外部網址是
+  // 視窗裡別的東西（Meta 的說明、條款、登入提示），不是繪師的連結，所以只收轉址的
+  function extractLinksFrom(root: Element, strict = false) {
     root.querySelectorAll('a[href^="http"]').forEach(a => {
       const href = (a as HTMLAnchorElement).href;
       if (!href) return;
@@ -67,10 +74,11 @@ async function extractInstagramProfile(): Promise<ProfileData | null> {
         return;
       }
 
+      if (strict) return;
       try {
         const u = new URL(href);
         if (u.hostname.includes('instagram.com')) return;
-        ['ref', 'fbclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'xmt'].forEach(p => u.searchParams.delete(p));
+        stripParams(u, ['ref', 'fbclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'xmt']);
         addLink(u.toString().replace(/\/$/, ''));
       } catch { /* ignore */ }
     });
@@ -97,9 +105,11 @@ async function extractInstagramProfile(): Promise<ProfileData | null> {
     await new Promise(r => setTimeout(r, 600));
     const dialog = document.querySelector('div[role="dialog"]');
     if (dialog) {
-      extractLinksFrom(dialog);
+      extractLinksFrom(dialog, true);
       const closeBtn = dialog.querySelector('[aria-label="關閉"], [aria-label="Close"], [aria-label="閉じる"]') as HTMLElement | null;
       closeBtn?.click();
+      // 找不到關閉鈕時按 Esc，不要把彈窗留在使用者的頁面上
+      if (!closeBtn) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     }
   }
 
@@ -118,7 +128,8 @@ async function extractInstagramProfile(): Promise<ProfileData | null> {
   const fanboxMatches = bioText.match(/[\w-]+\.fanbox\.cc/g) || [];
   for (const m of fanboxMatches) addLink(`https://${m}`);
 
-  for (const m of bioText.matchAll(/(?:twitter|推特|𝕏)\s*[：:]\s*@?([\w]+)/gi)) {
+  // 「Twitter: https://x.com/abc」不能把 https 當成帳號；X 帳號最長 15 字
+for (const m of bioText.matchAll(/(?:twitter|推特|𝕏)\s*[：:]\s*@?(?!https?\b)(\w{1,15})\b/gi)) {
     addLink(`https://x.com/${m[1]}`);
   }
 
@@ -126,14 +137,14 @@ async function extractInstagramProfile(): Promise<ProfileData | null> {
     addLink(`https://www.pixiv.net/users/${m[1]}`);
   }
 
-  for (const m of bioText.matchAll(/(?:plurk)\s*[：:]\s*@?([\w]+)/gi)) {
+  for (const m of bioText.matchAll(/(?:plurk)\s*[：:]\s*@?(?!https?\b)(\w+)/gi)) {
     addLink(`https://www.plurk.com/${m[1]}`);
   }
 
   return { name, avatarUrl, profileUrl, bioLinks };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+registerSingleListener('__deadliveInstagramListener', (message, _sender, sendResponse) => {
   if (message.type === 'GET_PROFILE') {
     extractInstagramProfile().then(data => {
       if (data && !data.avatarUrl && data.bioLinks.length === 0) {

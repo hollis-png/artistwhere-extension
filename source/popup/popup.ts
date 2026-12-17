@@ -4,6 +4,10 @@ import type { ProfileData } from '../shared/types';
 import { DEFAULT_CONFIG, loadConfig, isNonAccountByRules, type LinkCategory } from '../shared/config';
 import { isProfilePageUrl } from '../shared/profile-page';
 import { loadAutoDetect, saveAutoDetect } from '../shared/settings';
+import { stripParams } from '../shared/strip-params';
+// 「是不是同一個帳號」的比對一律用網站端同一把鍵（大小寫、Facebook /p/ 與 profile.php?id=、Twitch 分頁等寫法都收成一樣），
+// 不然彈窗說「新增」、網站其實已經有，或該預選的卡沒被預選
+import { normalizeUrlKey } from '../vendor/search';
 
 declare const __API_BASE__: string;
 const API_BASE = __API_BASE__;
@@ -93,6 +97,8 @@ interface SavedState {
   discoveredUrls: string[];
   uncheckedUrls: string[];
   expandedUrls: string[];
+  /** 各網址在該網站上的名稱；重開彈窗還原時要一起還原，不然展開時抓到的名稱會在送出時消失 */
+  names?: [string, string][];
 }
 
 const EMBED_SKIP_HOSTS = /(^|\.)(archive\.org|archive\.ph|archive\.is|translate\.goog|webcache\.googleusercontent\.com)$/i;
@@ -127,7 +133,7 @@ function normalizeUrl(url: string): string {
     if (u.protocol === 'http:') u.protocol = 'https:';
     u.hostname = u.hostname.replace(/^www\./, '');
     u.pathname = u.pathname.replace(/\/$/, '');
-    ['fbclid', 'ref', 'ref_src', 'ref_url', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'locale'].forEach(p => u.searchParams.delete(p));
+    stripParams(u, ['fbclid', 'ref', 'ref_src', 'ref_url', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'locale']);
     u.hash = '';
     if (u.hostname === 'discord.com' && u.pathname.startsWith('/invite/')) {
       return `https://discord.gg/${u.pathname.slice(8)}`;
@@ -171,6 +177,7 @@ async function saveState(): Promise<void> {
     discoveredUrls: [...allDiscoveredUrls],
     uncheckedUrls: [...uncheckedUrls],
     expandedUrls: [...expandedUrls],
+    names: [...nameByUrl],
   };
   await chrome.storage.session.set({ [getStorageKey(currentProfile.profileUrl)]: state });
 }
@@ -181,11 +188,13 @@ async function loadState(profileUrl: string): Promise<SavedState | null> {
   return result[key] ?? null;
 }
 
-async function checkAuth(): Promise<AuthUser | null> {
+// 'error'＝連不上網站或網站出錯，跟「沒登入」要分開，不然使用者會一直被叫去登入
+async function checkAuth(): Promise<AuthUser | null | 'error'> {
   try {
     const res = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' });
+    if (!res.ok) return 'error';
     return await res.json();
-  } catch { return null; }
+  } catch { return 'error'; }
 }
 
 // 只在使用者點開擴充功能時才讀頁面：有專屬腳本的網站（X、Facebook、Pixiv、Instagram）由 manifest 載入，
@@ -385,6 +394,7 @@ function createLinkNode(tree: LinkTree, depth: number): HTMLDivElement {
   const node = document.createElement('div');
   node.className = 'link-node';
   node.dataset.depth = String(depth);
+  node.dataset.url = normalized;
 
   const row = document.createElement('div');
   row.className = 'link-row';
@@ -525,6 +535,7 @@ async function expandViaTab(url: string): Promise<{ links: string[]; name: strin
     // 單頁應用需要時間渲染：最多等 ~8 秒，每秒看一次；分頁載入完成後注入通用腳本（只有 booth.pm、nekolive.net、
     // ganknow.com 有主機權限），再每秒問一次，拿到有連結的結果就收
     let injected = false;
+    let answered = false;   // 頁面有回過話（即使沒有連結）才算真的讀過；一次都沒回就是沒載入或沒渲染，不能當成「沒有連結」
     for (let i = 0; i < 8; i++) {
       await new Promise(r => setTimeout(r, 1000));
       const id = tabId;
@@ -535,9 +546,10 @@ async function expandViaTab(url: string): Promise<{ links: string[]; name: strin
         if (!injected) break;
       }
       const res = await askProfile(id);
+      if (res) answered = true;
       if (res && res.bioLinks.length > 0) return { links: webLinksOnly(res.bioLinks), name: res.name };
     }
-    return { links: [], name: '' };
+    return answered ? { links: [], name: '' } : null;
   } finally {
     activeTabCount--;
     if (tabId !== undefined) {
@@ -572,7 +584,7 @@ async function onExpand(btn: HTMLButtonElement, parentNode: HTMLDivElement, tree
     if (needsTabExpand(tree.url)) {
       const viaTab = await expandViaTab(tree.url);
       hint.remove();
-      if (viaTab === null) { markExpandFailed(btn, '無法開啟分頁，點擊重試'); return; }
+      if (viaTab === null) { markExpandFailed(btn, tabsOpenedThisSession >= MAX_TABS_PER_SESSION ? '本次開啟的背景分頁已達上限，重新開啟擴充後再試' : '頁面沒有載入或沒有回應，點擊重試'); return; }
       if (viaTab.name) nameByUrl.set(normalizeUrl(tree.url), viaTab.name);
       rawLinks = viaTab.links.filter(l => normalizeUrl(l) !== normalizeUrl(tree.url));
     } else {
@@ -611,8 +623,12 @@ async function onExpand(btn: HTMLButtonElement, parentNode: HTMLDivElement, tree
 
     const childContainer = document.createElement('div');
     childContainer.className = 'child-links';
+    // 父連結已經取消勾選時，新展開出來的子連結也要是略過，跟「取消父層＝子層全部取消」的規則一致
+    const parentToggle = parentNode.querySelector<Toggle>(':scope > .link-row > .link-checkbox');
+    const parentSkipped = !!parentToggle && !parentToggle.checked && !parentToggle.indeterminate;
     for (const link of extraLinks) {
       const childTree: LinkTree = { url: normalizeUrl(link), children: [], expanded: false };
+      if (parentSkipped && !isNonAccount(childTree.url)) uncheckedUrls.add(childTree.url);
       tree.children.push(childTree);
       childContainer.appendChild(createLinkNode(childTree, depth + 1));
     }
@@ -658,6 +674,20 @@ async function smartDetectAll(): Promise<void> {
   const failed = $('linksList').querySelectorAll('.btn-expand[data-failed]').length;
   btn.textContent = sawNothing ? '沒有可展開的連結' : failed > 0 ? `完成（${failed} 個失敗，可再按重試）` : '✅ 完成';
   btn.disabled = false;
+}
+
+// 「將加入的連結」清單與上面的連結樹共用同一份 uncheckedUrls；在清單裡改了勾選，樹上的開關要跟著變，不然兩邊顯示不一致
+function syncTreeToggles(): void {
+  const linksList = document.getElementById('linksList');
+  if (!linksList) return;
+  linksList.querySelectorAll<HTMLElement>('.link-node').forEach(node => {
+    const toggle = node.querySelector<Toggle>(':scope > .link-row > .link-checkbox');
+    const url = node.dataset.url;
+    if (!toggle || !url || toggle.disabled) return;
+    toggle.checked = !uncheckedUrls.has(url);
+    toggle.indeterminate = false;
+  });
+  syncCheckboxStatesBottomUp(linksList);
 }
 
 function updateCheckedCount(): void {
@@ -728,6 +758,7 @@ function updatePreview(): void {
         const checked = itemCheckboxes.filter(c => c.checked).length;
         groupCheckbox.checked = checked === itemCheckboxes.length;
         groupCheckbox.indeterminate = checked > 0 && checked < itemCheckboxes.length;
+        syncTreeToggles();
         updateCheckedCount();
         saveState();
       });
@@ -761,6 +792,7 @@ function updatePreview(): void {
         else uncheckedUrls.add(url);
       }
       groupCheckbox.indeterminate = false;
+      syncTreeToggles();
       updateCheckedCount();
       saveState();
     });
@@ -779,6 +811,9 @@ function renderFromState(state: SavedState): void {
   for (const u of state.discoveredUrls) allDiscoveredUrls.add(u);
   for (const u of state.uncheckedUrls) uncheckedUrls.add(u);
   for (const u of (state.expandedUrls ?? [])) expandedUrls.add(u);
+  nameByUrl.clear();
+  for (const [u, n] of (state.names ?? [])) nameByUrl.set(u, n);
+  if (state.profile.name && !nameByUrl.has(normalizeUrl(state.profile.profileUrl))) nameByUrl.set(normalizeUrl(state.profile.profileUrl), state.profile.name);
 
   const avatarImg = $('previewAvatar') as HTMLImageElement;
   if (state.profile.avatarUrl) {
@@ -884,12 +919,12 @@ function createCandidateCard(c: NameCandidate, reasonText?: string): HTMLElement
   head.appendChild(title);
   card.appendChild(head);
 
-  const shared = new Set((c.sharedLinks ?? []).map(normalizeUrl));
+  const shared = new Set((c.sharedLinks ?? []).map(normalizeUrlKey));
   const links = document.createElement('div');
   links.className = 'candidate-links';
   for (const acc of c.accounts ?? []) {
     const row = document.createElement('div');
-    row.className = 'candidate-link' + (shared.has(normalizeUrl(acc.url)) ? ' shared' : '');
+    row.className = 'candidate-link' + (shared.has(normalizeUrlKey(acc.url)) ? ' shared' : '');
     const platform = document.createElement('span');
     platform.className = 'candidate-platform';
     platform.textContent = acc.platformName;
@@ -945,15 +980,33 @@ async function refreshExisting(links: string[]): Promise<void> {
       if (lr?.ok) lists = (await lr.json()) as MyList[];
     }
     lookupCandidates = candidates;
-    if (!choiceStillValid(pickedChoice, candidates)) pickedChoice = defaultChoice(candidates, currentProfile.profileUrl, normalizeUrl);
+    if (!choiceStillValid(pickedChoice, candidates)) pickedChoice = defaultChoice(candidates, currentProfile.profileUrl, normalizeUrlKey);
     renderExisting(box, candidates, lists);
     applySiteMarks();
-  } catch {
+  } catch (err) {
+    if (sig !== lookupSignature) return; // 期間連結又變了，交給下一次查詢
     lookupCandidates = [];
     pickedChoice = undefined;
-    box.style.display = 'none'; // 查不到不影響原本的流程，加入時伺服器仍會把關
+    // 查詢失敗不影響原本的加入流程（伺服器仍會把關），但要讓使用者知道「沒查到」不等於「網站上沒有」
+    renderLookupFailure(box, (err as Error).message);
     applySiteMarks();
   }
+}
+
+function renderLookupFailure(box: HTMLElement, status: string): void {
+  box.textContent = '';
+  box.style.display = '';
+  const title = document.createElement('div');
+  title.className = 'existing-title';
+  title.textContent = status === '401' ? '尚未登入，無法確認網站上是否已有這位。' : status === '429' ? '查詢太頻繁，請稍後再試。' : '暫時無法確認網站上是否已有這位（查詢失敗）。';
+  box.appendChild(title);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'pick-btn';
+  retry.setAttribute('aria-pressed', 'false');
+  retry.textContent = '重新查詢';
+  retry.addEventListener('click', () => { lookupSignature = ''; scheduleLookup(); });
+  box.appendChild(retry);
 }
 
 // 「加入我的分類」：每個分類一顆文字按鈕，亮起代表已在裡面，再按一次取消
@@ -1016,7 +1069,7 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
   box.style.display = '';
   const title = document.createElement('div');
   title.className = 'existing-title';
-  const sure = candidates.some(c => currentProfile && isSameArtist(c, currentProfile.profileUrl, normalizeUrl));
+  const sure = candidates.some(c => currentProfile && isSameArtist(c, currentProfile.profileUrl, normalizeUrlKey));
   title.textContent = sure ? '這個帳號已在網站上：' : '網站上已有名稱相近的繪師，請選擇：';
   box.appendChild(title);
 
@@ -1039,7 +1092,7 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
   for (const c of candidates) {
     const item = document.createElement('div');
     item.className = 'existing-item';
-    const isSure = !!currentProfile && isSameArtist(c, currentProfile.profileUrl, normalizeUrl);
+    const isSure = !!currentProfile && isSameArtist(c, currentProfile.profileUrl, normalizeUrlKey);
     item.appendChild(radio(c.id, isSure ? `是這位：補充到「${c.name}」` : `是同一位：加到「${c.name}」`, !!pickedChoice && 'mergeInto' in pickedChoice && pickedChoice.mergeInto === c.id));
     item.appendChild(createCandidateCard(c));
     const actions = document.createElement('div');
@@ -1072,14 +1125,14 @@ function applySiteMarks(): void {
 
   const cand = pickedCandidate();
   const checked = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u));
-  const plan = cand ? planMerge(cand, checked, selectedTypes(), normalizeUrl) : null;
-  const have = cand ? new Set((cand.accounts ?? []).map(a => normalizeUrl(a.url))) : null;
+  const plan = cand ? planMerge(cand, checked, selectedTypes(), normalizeUrlKey) : null;
+  const have = cand ? new Set((cand.accounts ?? []).map(a => normalizeUrlKey(a.url))) : null;
   document.querySelectorAll<HTMLElement>('#previewList .preview-item').forEach(item => {
     const url = item.dataset.url ?? '';
     const badge = item.querySelector<HTMLElement>('.site-badge');
     if (!badge) return;
     const nonAccount = isNonAccount(url);
-    const known = !!have && !nonAccount && have.has(normalizeUrl(url));
+    const known = !!have && !nonAccount && have.has(normalizeUrlKey(url));
     const fresh = !!have && !nonAccount && !known;
     badge.textContent = known ? '已在站上' : fresh ? '新增' : '';
     badge.className = 'site-badge' + (known ? ' known' : fresh ? ' fresh' : '');
@@ -1199,6 +1252,7 @@ async function init(): Promise<void> {
   showView('loading');
 
   const user = await checkAuth();
+  if (user === 'error') { $('errorText').textContent = '連不上網站，請確認網路連線後重試'; showView('errorView'); return; }
   if (!user) { showView('notLoggedIn'); return; }
 
   $('statusBar').textContent = `已登入：${user.username}`;
@@ -1230,6 +1284,8 @@ document.addEventListener('click', (e) => {
   btn.classList.toggle('collapsed');
 });
 
+// 改了名稱就重新查網站上有沒有同名的繪師（查詢本來就會帶名稱；連結變動時已經會查，名稱變動也要）
+$('previewName').addEventListener('input', () => scheduleLookup());
 $('btnSubmit').addEventListener('click', () => { void submitArtist(); });
 $('btnCancel').addEventListener('click', () => window.close());
 $('btnRetry').addEventListener('click', init);

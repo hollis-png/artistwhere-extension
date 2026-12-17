@@ -1,4 +1,6 @@
 import type { ProfileData } from '../shared/types';
+import { registerSingleListener } from '../shared/single-listener';
+import { cleanKeepingIdentity } from '../shared/strip-params';
 
 async function extractPixivProfile(): Promise<ProfileData | null> {
   const userId = window.location.pathname.match(/\/users\/(\d+)/)?.[1];
@@ -17,7 +19,7 @@ async function extractPixivProfile(): Promise<ProfileData | null> {
 
   if (!name) {
     const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
-    name = (ogTitle || document.title || '').replace(/\s*[-|–—].*/g, '').trim();
+    name = (ogTitle || document.title || '').replace(/\s*[-|–—]\s*pixiv.*$/i, '').trim();
   }
 
   if (!name) return null;
@@ -41,8 +43,7 @@ async function extractPixivProfile(): Promise<ProfileData | null> {
     if (skipDomains.some(d => href.includes(d))) return;
     try {
       const u = new URL(href);
-      u.search = '';
-      const cleaned = u.toString().replace(/\/$/, '');
+      const cleaned = cleanKeepingIdentity(u);
       if (!bioLinks.includes(cleaned)) bioLinks.push(cleaned);
     } catch { /* ignore */ }
   });
@@ -50,7 +51,7 @@ async function extractPixivProfile(): Promise<ProfileData | null> {
   return { name, avatarUrl, profileUrl, bioLinks };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+registerSingleListener('__deadlivePixivListener', (message, _sender, sendResponse) => {
   if (message.type === 'GET_PROFILE') {
     extractPixivProfile().then(data => {
       if (data) {

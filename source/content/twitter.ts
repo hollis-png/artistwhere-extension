@@ -1,4 +1,5 @@
 import type { ProfileData } from '../shared/types';
+import { registerSingleListener } from '../shared/single-listener';
 
 function resolveTcoUrl(url: string): Promise<string | null> {
   return new Promise(resolve => {
@@ -28,7 +29,8 @@ function findNewLayoutHeader(lowerUsername: string): Element | null {
 }
 
 function nameFromTitle(): string {
-  return /^(.*)\s\(@[^)]+\)\s\/\sX$/.exec(document.title.trim())?.[1]?.trim() ?? '';
+  // 有未讀通知時標題前面會多一個「(3) 」，不是名字的一部分
+  return /^(.*)\s\(@[^)]+\)\s\/\sX$/.exec(document.title.trim().replace(/^\(\d+\+?\)\s*/, ''))?.[1]?.trim() ?? '';
 }
 
 async function extractTwitterProfile(): Promise<ProfileData | null> {
@@ -70,7 +72,8 @@ async function extractTwitterProfile(): Promise<ProfileData | null> {
     }
   }
 
-  const profileUrl = window.location.href.split('?')[0];
+  // 在 /帳號/media、/with_replies 等分頁上也只送帳號本身，不然網站會當成另一個帳號
+  const profileUrl = username ? `${window.location.origin}/${username}` : window.location.href.split(/[?#]/)[0];
 
   const bioLinks: string[] = [];
 
@@ -81,7 +84,10 @@ async function extractTwitterProfile(): Promise<ProfileData | null> {
     const href = (a as HTMLAnchorElement).href;
     if (!href || !href.startsWith('http')) return null;
 
-    if (href.includes('t.co/')) {
+    let linkHost = '';
+    try { linkHost = new URL(href).hostname.replace(/^www\./, '').toLowerCase(); } catch { return null; }
+    // 比對主機名稱，不能用「網址裡含有 t.co/、x.com」：pinkcat.co、dropbox.com 這類網址也含有，會被誤當成 X 的連結
+    if (linkHost === 't.co') {
       // X.com 現在的版面已經不提供 data-expanded-url/data-ultimate-url 屬性，顯示文字
       // 長度超過限制時也會被截斷成「…」（導致 query string 遺失，如 ?id=12345）。
       // 唯一可靠的方式是實際發請求解析 t.co 的跳轉目的地，交給背景 service worker
@@ -99,7 +105,7 @@ async function extractTwitterProfile(): Promise<ProfileData | null> {
       return null;
     }
 
-    if (href.includes('twitter.com') || href.includes('x.com')) {
+    if (linkHost === 'twitter.com' || linkHost === 'x.com') {
       try {
         const u = new URL(href);
         const target = u.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
@@ -140,7 +146,7 @@ async function extractTwitterProfile(): Promise<ProfileData | null> {
   return { name, avatarUrl, profileUrl, bioLinks };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+registerSingleListener('__deadliveTwitterListener', (message, _sender, sendResponse) => {
   if (message.type === 'GET_PROFILE') {
     extractTwitterProfile().then(data => {
       if (data && !data.avatarUrl && data.bioLinks.length === 0) {

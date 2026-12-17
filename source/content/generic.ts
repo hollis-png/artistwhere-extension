@@ -1,6 +1,7 @@
 import type { ProfileData } from '../shared/types';
-import { DEFAULT_CONFIG, readCachedConfig, isKnownLinkHost, type ExtensionConfig } from '../shared/config';
+import { DEFAULT_CONFIG, readCachedConfig, isKnownLinkHost, isNonAccountByRules, type ExtensionConfig } from '../shared/config';
 import { sameSite } from '../shared/site';
+import { stripParams, cleanKeepingIdentity } from '../shared/strip-params';
 
 // 雜訊網域與假名稱由網站端下發，彈出視窗負責更新快取；沒有快取就用內建預設
 let cfg: ExtensionConfig = DEFAULT_CONFIG;
@@ -47,8 +48,12 @@ function genericLinks(currentHost: string): string[] {
       if (a.closest('footer, nav, [role="contentinfo"], [role="navigation"]') && !isKnownLinkHost(host, cfg)) return;
       const ext = u.pathname.split('.').pop()?.toLowerCase() ?? '';
       if (['png','jpg','jpeg','gif','webp','css','js','svg','woff','woff2'].includes(ext)) return;
-      if (u.pathname === '/' || u.pathname === '') return;
-      const cleaned = u.origin + u.pathname.replace(/\/$/, '');
+      // 只有網站首頁（clibo.tw/）不收；店家子網域（xxx.fanbox.cc、xxx.booth.pm、xxx.tumblr.com）的根目錄就是本人的頁面，要收
+      const knownSubdomain = isKnownLinkHost(host, cfg) && !cfg.categories.some(c => c.domains.includes(host));
+      if ((u.pathname === '/' || u.pathname === '') && !knownSubdomain) return;
+      // 付款頁、商品頁、站內導覽頁等不是帳號的網址（整合頁常見）不收
+      if (isNonAccountByRules(href, cfg)) return;
+      const cleaned = cleanKeepingIdentity(u);
       if (!links.includes(cleaned)) links.push(cleaned);
     } catch { /* ignore */ }
   });
@@ -83,14 +88,14 @@ async function trySpecialized(currentHost: string): Promise<SpecializedResult> {
     if (img?.src) avatarUrl = img.src;
     document.querySelectorAll('main a[href]').forEach(a => {
       const href = (a as HTMLAnchorElement).href;
-      if (href?.startsWith('http') && !href.includes('lit.link') && !href.includes('prd.storage.lit.link') && !href.includes('prd.resource-api.lit.link')) add(href.replace(/\/$/, ''));
+      if (href?.startsWith('http') && !href.includes('lit.link') && !href.includes('prd.storage.lit.link') && !href.includes('prd.resource-api.lit.link') && !isNonAccountByRules(href, cfg)) add(href.replace(/\/$/, ''));
     });
   } else if (currentHost.includes('linktr.ee')) {
     const img = document.querySelector('img[data-testid="ProfileImage"]') as HTMLImageElement | null;
     if (img?.src) avatarUrl = img.src;
     document.querySelectorAll('a[data-testid="LinkClickTriggerLink"]').forEach(a => {
       const href = (a as HTMLAnchorElement).href;
-      if (href?.startsWith('http') && !href.includes('linktr.ee')) {
+      if (href?.startsWith('http') && !href.includes('linktr.ee') && !isNonAccountByRules(href, cfg)) {
         try { add(new URL(href).toString().replace(/\/$/, '')); } catch {}
       }
     });
@@ -113,7 +118,7 @@ async function trySpecialized(currentHost: string): Promise<SpecializedResult> {
     if (img?.src) avatarUrl = img.src;
     const username = window.location.pathname.match(/^\/@?([\w.]+)/)?.[1]?.toLowerCase() || '';
     document.querySelectorAll('a[href*="l.threads.com"]').forEach(a => {
-      try { const encoded = new URL((a as HTMLAnchorElement).href).searchParams.get('u'); if (encoded) { const u = new URL(encoded); if (!/^https?:$/.test(u.protocol)) return; ['fbclid','utm_source','utm_medium','utm_campaign','igsh','igshid','e'].forEach(p => u.searchParams.delete(p)); add(u.toString().replace(/\/$/, '')); } } catch {}
+      try { const encoded = new URL((a as HTMLAnchorElement).href).searchParams.get('u'); if (encoded) { const u = new URL(encoded); if (!/^https?:$/.test(u.protocol)) return; stripParams(u, ['fbclid','utm_source','utm_medium','utm_campaign','igsh','igshid','e']); add(u.toString().replace(/\/$/, '')); } } catch {}
     });
     const threadsNoise = ['threads.com', 'threads.net', 'l.threads.com', 'help.instagram.com', 'about.instagram.com', 'about.meta.com'];
     document.querySelectorAll('a[href^="http"][target="_blank"]').forEach(a => {
@@ -129,7 +134,7 @@ async function trySpecialized(currentHost: string): Promise<SpecializedResult> {
     if (img?.src) avatarUrl = img.src;
     document.querySelectorAll('a[href][target="_blank"]').forEach(a => {
       const href = (a as HTMLAnchorElement).href;
-      if (href?.startsWith('http') && !href.includes('portaly.cc') && !href.startsWith('mailto:')) add(href);
+      if (href?.startsWith('http') && !href.includes('portaly.cc') && !href.startsWith('mailto:') && !isNonAccountByRules(href, cfg)) add(href);
     });
   } else if (currentHost.includes('doujin.com.tw')) {
     const img = document.querySelector('.user_img img') as HTMLImageElement | null;
@@ -198,7 +203,7 @@ async function trySpecialized(currentHost: string): Promise<SpecializedResult> {
       if (!href?.startsWith('http')) return;
       if (href.includes('youtube.com/redirect')) { try { href = new URL(href).searchParams.get('q') || ''; } catch { return; } }
       if (!href || !/^https?:\/\//i.test(href) || href.includes('youtube.com') || href.includes('youtu.be')) return;
-      try { const u = new URL(href); ['fs','s','utm_source','utm_medium','utm_campaign'].forEach(p => u.searchParams.delete(p)); add(u.toString().replace(/\/$/, '')); } catch {}
+      try { const u = new URL(href); stripParams(u, ['fs','s','utm_source','utm_medium','utm_campaign']); add(u.toString().replace(/\/$/, '')); } catch {}
     });
   } else if (currentHost.includes('shopee.tw')) {
     const img = document.querySelector('img.shopee-avatar__img') as HTMLImageElement | null;
@@ -256,15 +261,23 @@ async function extractGenericProfile(): Promise<ProfileData | null> {
   const twitterTitle = document.querySelector('meta[name="twitter:title"]')?.getAttribute('content');
   const titleTag = document.title;
   const nameSource = isSPA ? (titleTag || ogTitle || twitterTitle || '') : (ogTitle || twitterTitle || titleTag || '');
-  const name = nameSource.replace(/\s*[-|–—｜].*/g, '').trim();
+  // 標題被切在「(@帳號)」前時會剩下「名稱 (」，結尾的開括號一併去掉
+  // 站名分隔：「｜」「|」是分隔；連字號與破折號只有前後有空白才算（「Yu-ki」「A–B」是名字本身）
+  const name = nameSource.replace(/\s*[|｜].*|\s+[-–—]\s.*/g, '').replace(/[\s　]*[(（\[【「『《<]+[\s　]*$/, '').trim();
 
   if (!name) return null;
 
   // 錯誤頁（404 Not Found）與登入牆的佔位標題（只有網站名）不是個人頁，
   // 否則會把「404 Not Found」「Threads」當成繪師名稱存進資料庫。
   if (ERROR_TITLE.test(titleTag) || ERROR_TITLE.test(name) || cfg.placeholderNames.includes(name.toLowerCase())) return null;
+  // 整句的網站介紹（綠界斗內頁）不是名字
+  if (name.length > 20 && /[，。！？；;]/.test(name)) return null;
 
-  const profileUrl = window.location.href.split('?')[0].replace(/\/$/, '');
+  // 巴哈小屋的身分在 ?owner= 裡，且創作、個人檔案等頁都是同一個人：一律收成小屋首頁 home.gamer.com.tw/帳號
+  const bahamutOwner = window.location.hostname === 'home.gamer.com.tw' ? new URLSearchParams(window.location.search).get('owner') : null;
+  const profileUrl = bahamutOwner && /^[\w-]+$/.test(bahamutOwner)
+    ? `https://home.gamer.com.tw/${bahamutOwner}`
+    : window.location.href.split(/[?#]/)[0].replace(/\/$/, '');
   const currentHost = window.location.hostname.replace(/^www\./, '').replace(/^m\./, '');
 
   const specialized = await trySpecialized(currentHost);
