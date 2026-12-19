@@ -59,6 +59,9 @@ registerSingleListener('__deadlivePixivListener', (message, _sender, sendRespons
       } else {
         sendResponse({ type: 'NOT_PROFILE_PAGE' });
       }
+    }).catch(err => {
+      console.error('[DeadLive] 抽取失敗', err);
+      sendResponse({ type: 'NOT_PROFILE_PAGE' });
     });
     return true;
   }

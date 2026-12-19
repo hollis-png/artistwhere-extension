@@ -35,6 +35,9 @@ function subdomainRoot(host: string, base: string, segs: string[], notShop: stri
 
 type Rule = (u: URL, host: string, segs: string[]) => boolean;
 
+// Threads 個人頁的分頁（回覆、媒體、轉發）還是同一個人；擴充抓取時會還原成主頁網址
+export const THREADS_TABS = new Set(['replies', 'media', 'reposts']);
+
 const TWITCH_TABS = new Set(['about', 'videos', 'schedule', 'clips', 'home', 'followers', 'following']);
 
 const RULES: Record<string, Rule> = {
@@ -46,7 +49,7 @@ const RULES: Record<string, Rule> = {
   'facebook.com': (u, _h, s) => (s[0] === 'profile.php' ? s.length === 1 && /^\d{5,}$/.test(u.searchParams.get('id') ?? '') : s[0]?.toLowerCase() === 'p' ? s.length === 2 && /(?:^|-)\d{8,}$/.test(s[1]) : s[0]?.toLowerCase() === 'people' ? s.length === 3 && /^\d{8,}$/.test(s[2]) : oneAccountSegment(s)),
   'instagram.com': (_u, _h, s) => oneAccountSegment(s),
   'bsky.app': (_u, _h, s) => s.length === 2 && s[0] === 'profile',
-  'threads.com': (_u, _h, s) => s.length === 1 && /^@[\w.]+$/.test(s[0]),
+  'threads.com': (_u, _h, s) => /^@[\w.]+$/.test(s[0] ?? '') && (s.length === 1 || (s.length === 2 && THREADS_TABS.has(s[1].toLowerCase()))),
   'threads.net': (u, h, s) => RULES['threads.com'](u, h, s),
   'tiktok.com': (_u, _h, s) => s.length === 1 && /^@[\w.]+$/.test(s[0]),
   'youtube.com': (_u, _h, s) =>

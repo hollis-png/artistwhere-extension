@@ -23,3 +23,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return false;
 });
+
+// 按工具列圖示就打開右側常駐的側邊欄（取代原本的彈出小視窗）
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(err => console.error('[DeadLive] sidePanel', err));

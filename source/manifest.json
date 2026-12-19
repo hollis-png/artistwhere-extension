@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "繪師去哪了 助手",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "description": "在繪師的個人頁面一鍵偵測他的各平台帳號，確認後加入「繪師去哪了」資料庫。",
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "sidePanel",
+    "tabs"
   ],
   "host_permissions": [
     "https://artistwhere.com/*",
@@ -24,7 +26,6 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_popup": "popup/popup.html",
     "default_icon": "icons/icon48.png"
   },
   "content_scripts": [
@@ -69,5 +70,8 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "side_panel": {
+    "default_path": "popup/popup.html"
   }
 }

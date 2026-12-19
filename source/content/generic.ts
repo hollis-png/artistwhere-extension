@@ -1,3 +1,4 @@
+import { nameFromTitle } from '../shared/title-name';
 import type { ProfileData } from '../shared/types';
 import { DEFAULT_CONFIG, readCachedConfig, isKnownLinkHost, isNonAccountByRules, type ExtensionConfig } from '../shared/config';
 import { sameSite } from '../shared/site';
@@ -17,6 +18,8 @@ const AVATAR_HINTS = [
 ];
 
 function genericAvatar(): string {
+  // Discord 頁面一定抓不到頭像（og:image 是 Discord 自己的通用圖），不要拿來當頭像
+  if (/(^|\.)(discord\.gg|discord\.com|discordapp\.com)$/i.test(window.location.hostname)) return '';
   const ogImage = document.querySelector('meta[property="og:image"]')?.getAttribute('content');
   const twitterImage = document.querySelector('meta[name="twitter:image"]')?.getAttribute('content');
   if (ogImage && !ogImage.includes('default')) return ogImage;
@@ -114,21 +117,26 @@ async function trySpecialized(currentHost: string): Promise<SpecializedResult> {
       if (href?.startsWith('http') && !href.includes('plurk.com') && !href.startsWith('mailto:')) add(href);
     });
   } else if (currentHost.includes('threads.com') || currentHost.includes('threads.net')) {
-    const img = document.querySelector('img[alt$="的大頭貼照"], img[alt$="\'s profile picture"]') as HTMLImageElement | null;
-    if (img?.src) avatarUrl = img.src;
     const username = window.location.pathname.match(/^\/@?([\w.]+)/)?.[1]?.toLowerCase() || '';
+    // 登入後左側導覽列也有「你自己」的大頭貼與個人頁連結，所以頭像要挑 alt 是這個帳號的、不在貼文裡、最大的那張
+    const avatarImgs = [...document.querySelectorAll<HTMLImageElement>('img[alt$="的大頭貼照"], img[alt$="\'s profile picture"]')]
+      .filter(i => username !== '' && i.alt.toLowerCase().startsWith(username) && !i.closest('[data-pressable-container]') && !!i.src)
+      .sort((x, y) => y.getBoundingClientRect().width - x.getBoundingClientRect().width);
+    if (avatarImgs[0]) avatarUrl = avatarImgs[0].src;
     document.querySelectorAll('a[href*="l.threads.com"]').forEach(a => {
+      if (a.closest('[data-pressable-container]')) return;
       try { const encoded = new URL((a as HTMLAnchorElement).href).searchParams.get('u'); if (encoded) { const u = new URL(encoded); if (!/^https?:$/.test(u.protocol)) return; stripParams(u, ['fbclid','utm_source','utm_medium','utm_campaign','igsh','igshid','e']); add(u.toString().replace(/\/$/, '')); } } catch {}
     });
     const threadsNoise = ['threads.com', 'threads.net', 'l.threads.com', 'help.instagram.com', 'about.instagram.com', 'about.meta.com'];
+    // 貼文（含別人轉貼、貼文裡的外部連結與 @提及）都包在 data-pressable-container 裡；簡介區不在裡面。
+    // 只讀簡介區，不然會把串文裡別人的帳號與連結當成這位繪師的
+    const inPost = (el: Element): boolean => !!el.closest('[data-pressable-container]');
     document.querySelectorAll('a[href^="http"][target="_blank"]').forEach(a => {
+      if (inPost(a)) return;
       const href = (a as HTMLAnchorElement).href;
       if (href && !threadsNoise.some(d => href.includes(d))) add(href.replace(/\/$/, ''));
     });
-    document.querySelectorAll('a[href^="/@"]').forEach(a => {
-      const m = ((a as HTMLAnchorElement).getAttribute('href') || '').match(/^\/@([\w.]+)\/?$/);
-      if (m && m[1].toLowerCase() !== username) add(`https://www.threads.com/@${m[1]}`);
-    });
+    // 不收 /@帳號：登入後導覽列有「你自己」的個人頁連結，頁面上其他 @ 也多半是別人的帳號，不是這位繪師的連結
   } else if (currentHost.includes('portaly.cc')) {
     const img = document.querySelector('img[src*="img.portaly.cc"]') as HTMLImageElement | null;
     if (img?.src) avatarUrl = img.src;
@@ -261,9 +269,7 @@ async function extractGenericProfile(): Promise<ProfileData | null> {
   const twitterTitle = document.querySelector('meta[name="twitter:title"]')?.getAttribute('content');
   const titleTag = document.title;
   const nameSource = isSPA ? (titleTag || ogTitle || twitterTitle || '') : (ogTitle || twitterTitle || titleTag || '');
-  // 標題被切在「(@帳號)」前時會剩下「名稱 (」，結尾的開括號一併去掉
-  // 站名分隔：「｜」「|」是分隔；連字號與破折號只有前後有空白才算（「Yu-ki」「A–B」是名字本身）
-  const name = nameSource.replace(/\s*[|｜].*|\s+[-–—]\s.*/g, '').replace(/[\s　]*[(（\[【「『《<]+[\s　]*$/, '').trim();
+  const name = nameFromTitle(nameSource);
 
   if (!name) return null;
 
@@ -275,9 +281,13 @@ async function extractGenericProfile(): Promise<ProfileData | null> {
 
   // 巴哈小屋的身分在 ?owner= 裡，且創作、個人檔案等頁都是同一個人：一律收成小屋首頁 home.gamer.com.tw/帳號
   const bahamutOwner = window.location.hostname === 'home.gamer.com.tw' ? new URLSearchParams(window.location.search).get('owner') : null;
+  // Threads 的回覆／媒體／轉發分頁也還原成主頁 https://www.threads.com/@帳號
+  const threadsUser = /(^|\.)threads\.(com|net)$/.test(window.location.hostname) ? window.location.pathname.match(/^\/(@[\w.]+)(?:\/|$)/)?.[1] : undefined;
   const profileUrl = bahamutOwner && /^[\w-]+$/.test(bahamutOwner)
     ? `https://home.gamer.com.tw/${bahamutOwner}`
-    : window.location.href.split(/[?#]/)[0].replace(/\/$/, '');
+    : threadsUser
+      ? `${window.location.origin}/${threadsUser}`
+      : window.location.href.split(/[?#]/)[0].replace(/\/$/, '');
   const currentHost = window.location.hostname.replace(/^www\./, '').replace(/^m\./, '');
 
   const specialized = await trySpecialized(currentHost);
@@ -323,6 +333,9 @@ const genericListener: MessageListener = (message, _sender, sendResponse) => {
       } else {
         sendResponse({ type: 'NOT_PROFILE_PAGE' });
       }
+    }).catch(err => {
+      console.error('[DeadLive] 抽取失敗', err);
+      sendResponse({ type: 'NOT_PROFILE_PAGE' });
     });
     return true;
   }

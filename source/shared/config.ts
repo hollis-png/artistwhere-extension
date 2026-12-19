@@ -59,7 +59,7 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   ],
   placeholderNames: ['threads', 'instagram', 'facebook', 'tiktok', 'log in', 'login', 'sign in', '登入', '服務'],
   nonAccount: {
-    hosts: ['drive.google.com', 'docs.google.com', 'forms.gle', 'myship.7-11.com.tw', 'goo.gl', 's.shopee.tw', 'gmail.com', 'ecpay.com.tw', 'opay.tw', 'payment.opay.tw', 'deerdonate.herokuapp.com', 'streamlabs.com', 'paypal.com', 'paypal.me', 'pont.co', 'bento.me', 'emojipedia.org', 'wikipedia.org', 'en.wikipedia.org', 'zh.wikipedia.org', 'ja.wikipedia.org'],
+    hosts: ['artistwhere.com', 'artist-tracker.fly.dev', 'drive.google.com', 'docs.google.com', 'forms.gle', 'myship.7-11.com.tw', 'goo.gl', 's.shopee.tw', 'gmail.com', 'ecpay.com.tw', 'opay.tw', 'payment.opay.tw', 'deerdonate.herokuapp.com', 'streamlabs.com', 'paypal.com', 'paypal.me', 'pont.co', 'bento.me', 'emojipedia.org', 'wikipedia.org', 'en.wikipedia.org', 'zh.wikipedia.org', 'ja.wikipedia.org'],
     rules: [
       { host: 'line.me', firstSegments: ['oauth2'], contains: ['/r/msg', '/r/share'] },
       { host: 'store.line.me', contains: ['/stickershop/product/', '/emojishop/product/', '/themeshop/product/'] },
@@ -166,7 +166,7 @@ function nonAccountConfig(raw: unknown): NonAccountConfig | null {
       ...(o.anyPath === true ? { anyPath: true } : {}), ...(o.skipLang === true ? { skipLang: true } : {}),
     });
   }
-  return { hosts, rules, officials };
+  return { hosts: hosts.map(h => h.toLowerCase()), rules, officials: officials.map(o => o.toLowerCase()) };
 }
 
 const LANG_PREFIX = new Set(['en', 'zh', 'zh_tw', 'ja', 'ko']);
@@ -231,6 +231,16 @@ export function parseConfig(raw: unknown, fallback: ExtensionConfig = DEFAULT_CO
 
 const STORAGE_KEY = 'ruleConfig';
 const TTL_MS = 24 * 60 * 60 * 1000;
+const FAIL_KEY = 'ruleConfigFailedAt';
+const FAIL_BACKOFF_MS = 10 * 60 * 1000;
+
+async function recentlyFailed(): Promise<boolean> {
+  try {
+    const t = (await chrome.storage.local.get(FAIL_KEY))[FAIL_KEY];
+    const age = typeof t === 'number' ? Date.now() - t : Infinity;
+    return age >= 0 && age < FAIL_BACKOFF_MS;
+  } catch { return false; }
+}
 const FETCH_TIMEOUT_MS = 2000;
 
 interface Cached { fetchedAt: number; config: ExtensionConfig }
@@ -254,7 +264,10 @@ export async function readCachedConfig(): Promise<ExtensionConfig> {
 /** 彈出視窗用：快取還新就直接用；過期就向網站要，要不到（離線、逾時、格式錯）就用舊快取，再沒有就用內建預設。 */
 export async function loadConfig(apiBase: string): Promise<ExtensionConfig> {
   const cached = await readCache();
-  if (cached && Date.now() - cached.fetchedAt < TTL_MS) return cached.config;
+  const age = cached ? Date.now() - cached.fetchedAt : Infinity;
+  if (cached && age >= 0 && age < TTL_MS) return cached.config;
+  // 剛失敗過就不要每次開彈窗都再等逾時
+  if (await recentlyFailed()) return cached?.config ?? DEFAULT_CONFIG;
   try {
     const res = await fetch(`${apiBase}/api/extension-config`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) throw new Error(String(res.status));
@@ -262,6 +275,7 @@ export async function loadConfig(apiBase: string): Promise<ExtensionConfig> {
     try { await chrome.storage.local.set({ [STORAGE_KEY]: { fetchedAt: Date.now(), config } }); } catch { /* 寫不進去就下次再要 */ }
     return config;
   } catch {
+    try { await chrome.storage.local.set({ [FAIL_KEY]: Date.now() }); } catch { /* 記不下來就下次再試 */ }
     return cached?.config ?? DEFAULT_CONFIG;
   }
 }

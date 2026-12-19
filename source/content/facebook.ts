@@ -1,6 +1,7 @@
 import type { ProfileData } from '../shared/types';
 import { registerSingleListener } from '../shared/single-listener';
 import { stripParams } from '../shared/strip-params';
+import { facebookAlternateUrls } from '../shared/facebook-alt';
 
 const MAIL_HOSTS = new Set([
   'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.com.tw', 'outlook.com', 'hotmail.com',
@@ -216,12 +217,20 @@ function extractFacebookProfile(): ProfileData | null {
     article.querySelectorAll('a[href]').forEach(a => addLink((a as HTMLAnchorElement).href));
   }
 
-  return { name, avatarUrl, profileUrl, bioLinks };
+  // 站內換頁（SPA）後，原始碼裡的 canonical 與 fb://profile/ 還是第一次載入那一頁的，會把 B 的頁面配到 A 的帳號；
+  // 所以只在「目前網址就是整頁載入時的網址」才讀
+  const loadedAs = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.name;
+  const loadedHere = !!loadedAs && loadedAs.split('#')[0].replace(/\/$/, '') === window.location.href.split('#')[0].replace(/\/$/, '');
+  const alternateUrls = loadedHere
+    ? facebookAlternateUrls(document.documentElement.outerHTML, document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href ?? null, profileUrl)
+    : [];
+  return { name, avatarUrl, profileUrl, bioLinks, alternateUrls };
 }
 
 registerSingleListener('__deadliveFacebookListener', (message, _sender, sendResponse) => {
   if (message.type === 'GET_PROFILE') {
-    const data = extractFacebookProfile();
+    let data: ProfileData | null = null;
+    try { data = extractFacebookProfile(); } catch (err) { console.error('[DeadLive] 抽取失敗', err); }
     if (data && !data.avatarUrl && data.bioLinks.length === 0) {
       console.warn('[DeadLive] ⚠️ Facebook 專屬 handler 回傳空結果，選擇器可能已失效');
     }

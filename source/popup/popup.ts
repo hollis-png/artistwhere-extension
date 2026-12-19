@@ -1,5 +1,13 @@
 import { parseNameExists, candidateLabel, candidateReason, withChoice, isSameArtist, defaultChoice, choiceStillValid, planMerge, submitLabel, type NameChoice, type NameCandidate } from './name-choice';
 import { brandIconSvg } from '../shared/platform-icons';
+import { brandColor } from '../shared/brand-color';
+import { displayAvatar as displayAvatarUrl } from './avatar-url';
+import { initPanel, refreshPrivateViews, setPanelMode, QUICK_LIST_KEY, panelToast } from './panel';
+import { initPanelPrefs } from './panel-prefs';
+import { savePrivate } from '../shared/private-cards';
+import { loadPrivate, storePrivate, makeThumb, loadPrivateLists } from './private-store';
+import { privateCard, openPrivateCard } from './private-panel';
+import { identifyPlatform } from '../vendor/platforms';
 import type { ProfileData } from '../shared/types';
 import { DEFAULT_CONFIG, loadConfig, isNonAccountByRules, type LinkCategory } from '../shared/config';
 import { isProfilePageUrl } from '../shared/profile-page';
@@ -7,7 +15,7 @@ import { loadAutoDetect, saveAutoDetect } from '../shared/settings';
 import { stripParams } from '../shared/strip-params';
 // 「是不是同一個帳號」的比對一律用網站端同一把鍵（大小寫、Facebook /p/ 與 profile.php?id=、Twitch 分頁等寫法都收成一樣），
 // 不然彈窗說「新增」、網站其實已經有，或該預選的卡沒被預選
-import { normalizeUrlKey } from '../vendor/search';
+import { normalizeUrlKey } from '../vendor/public/search';
 
 declare const __API_BASE__: string;
 const API_BASE = __API_BASE__;
@@ -18,11 +26,15 @@ const MAX_EXPAND_ROUNDS = 10;
 let cfg = DEFAULT_CONFIG;
 // 開啟彈窗時自動「偵測全部」（使用者可在彈窗上方關閉，存在 chrome.storage.local）
 let autoDetect = false;
+// 存到哪裡：網站，或只存在這台瀏覽器（私人卡片，不送任何資料到網站）。沒登入只能存本機
+type SaveTarget = 'site' | 'local';
+let saveTarget: SaveTarget = 'site';
+let loggedIn = true;
 
 const $ = (id: string) => document.getElementById(id)!;
 
 // 商品頁、貼文、雲端硬碟、網站首頁等「不是帳號」的連結（規則由網站端下發）：歸在這一類，預設不勾選也不能勾選
-const NON_ACCOUNT: LinkCategory = { id: 'nonaccount', label: '不是帳號（商品頁、貼文、首頁等，不會加入）', emoji: '🚫', domains: [] };
+const NON_ACCOUNT: LinkCategory = { id: 'nonaccount', label: '不是帳號', emoji: '🚫', domains: [] };
 const isNonAccount = (url: string): boolean => isNonAccountByRules(url, cfg);
 
 function classifyUrl(url: string): LinkCategory {
@@ -48,15 +60,7 @@ function webLinksOnly(urls: readonly string[]): string[] {
   return urls.filter(u => typeof u === 'string' && isWebUrl(u));
 }
 
-// 這些圖床有防盜鏈或網址帶簽章，直接在 popup 載入會 403；顯示時改走本站的圖片代理（只影響畫面，送出的仍是原始網址）
-const PROXIED_IMAGE_HOSTS = /(^|\.)(pximg\.net|fanbox\.cc|cdninstagram\.com|fbcdn\.net)$/i;
-function displayAvatar(url: string): string {
-  if (url.startsWith('/')) return API_BASE + url;
-  try {
-    if (PROXIED_IMAGE_HOSTS.test(new URL(url).hostname)) return `${API_BASE}/api/proxy-image?url=${encodeURIComponent(url)}`;
-  } catch { /* 不是合法網址就原樣 */ }
-  return url;
-}
+const displayAvatar = (url: string): string => displayAvatarUrl(url, API_BASE);
 
 function openTab(url: string): void {
   if (isWebUrl(url)) chrome.tabs.create({ url, active: false });
@@ -250,6 +254,26 @@ async function fetchProfile(): Promise<ProfileData | null> {
   return askProfile(tab.id);
 }
 
+// 側邊欄常常比網頁先準備好（尤其 X 這類切頁不重新載入的網站）：第一次問不到、或問到了但頭像還沒載出來，
+// 都不代表最終結果。在個人頁網址上每 1.5 秒再問一次，直到拿到頭像為止，最多 30 秒；
+// 時間到還是沒有頭像（有些頁面本來就沒有），就用最後一次抓到的資料。不是個人頁的網址不重試。
+const PROFILE_RETRY_MS = 1500;
+const PROFILE_RETRY_TIMES = 20;
+async function fetchProfileWithRetry(): Promise<ProfileData | null> {
+  let best: ProfileData | null = null;
+  for (let attempt = 1; attempt <= PROFILE_RETRY_TIMES; attempt++) {
+    const found = await fetchProfile();
+    if (found) best = found;
+    if (found?.avatarUrl) return found;
+    const [tab]: { url?: string }[] = await new Promise(r => chrome.tabs.query({ active: true, currentWindow: true }, r));
+    if (!tab?.url || !isProfilePageUrl(tab.url) || isNonAccount(tab.url)) return best;
+    if (attempt === PROFILE_RETRY_TIMES) return best;
+    $('loadingText').textContent = best ? `等待頭像載入…（第 ${attempt + 1} 次）` : `偵測中…（第 ${attempt + 1} 次）`;
+    await new Promise(r => setTimeout(r, PROFILE_RETRY_MS));
+  }
+  return best;
+}
+
 // DLsite 商品頁（/product_id/RJxxxx）不是繪師的身分，社團頁（/circle/profile/=/maker_id/RGxxxx）才是。
 // 由使用者的瀏覽器讀商品頁找出社團連結，伺服器不碰 DLsite。找不到就保留原連結。
 const DLSITE_PRODUCT = /^https:\/\/(?:www\.)?dlsite\.com\/[^/]+\/(?:work|announce)\/=\/product_id\/RJ\d+/i;
@@ -402,7 +426,7 @@ function createLinkNode(tree: LinkTree, depth: number): HTMLDivElement {
   const checkbox = createToggle();
   checkbox.classList.add('link-checkbox');
   checkbox.checked = !uncheckedUrls.has(normalized) && !isNonAccount(normalized);
-  if (isNonAccount(normalized)) { checkbox.disabled = true; checkbox.title = '不是帳號（商品頁、貼文、首頁等），不會加入'; }
+  if (isNonAccount(normalized)) { checkbox.disabled = true; checkbox.title = '不是帳號，不會加入'; }
   checkbox.addEventListener('change', () => {
     // 取消勾選「來源」連結時，底下所有子連結（不限層級）都一併取消加入；
     // 反過來勾選時也一併把子連結都納入，維持跟父層一致的狀態。
@@ -672,7 +696,7 @@ async function smartDetectAll(): Promise<void> {
   }
 
   const failed = $('linksList').querySelectorAll('.btn-expand[data-failed]').length;
-  btn.textContent = sawNothing ? '沒有可展開的連結' : failed > 0 ? `完成（${failed} 個失敗，可再按重試）` : '✅ 完成';
+  btn.textContent = sawNothing ? '沒有可展開的連結' : failed > 0 ? `完成，${failed} 個失敗` : '✅ 完成';
   btn.disabled = false;
 }
 
@@ -925,6 +949,7 @@ function createCandidateCard(c: NameCandidate, reasonText?: string): HTMLElement
   for (const acc of c.accounts ?? []) {
     const row = document.createElement('div');
     row.className = 'candidate-link' + (shared.has(normalizeUrlKey(acc.url)) ? ' shared' : '');
+    row.style.borderLeftColor = brandColor(acc.url);
     const platform = document.createElement('span');
     platform.className = 'candidate-platform';
     platform.textContent = acc.platformName;
@@ -953,6 +978,16 @@ let lookupTimer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleLookup(): void {
   if (!currentProfile) return;
+  // 只存本機時不查網站：查詢會把正在看的帳號和連結送到伺服器
+  if (saveTarget === 'local') {
+    clearTimeout(lookupTimer);
+    lookupSignature = '';
+    lookupCandidates = [];
+    pickedChoice = undefined;
+    $('existingBox').style.display = 'none';
+    applySiteMarks();
+    return;
+  }
   const links = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u)).slice(0, 50);
   const signature = JSON.stringify([currentProfile.profileUrl, ($('previewName') as HTMLInputElement).value.trim(), links]);
   if (signature === lookupSignature) return;
@@ -969,7 +1004,7 @@ async function refreshExisting(links: string[]): Promise<void> {
   try {
     const res = await fetch(`${API_BASE}/api/artists/lookup`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: currentProfile.profileUrl, name: ($('previewName') as HTMLInputElement).value.trim() || undefined, links }),
+      body: JSON.stringify({ url: currentProfile.profileUrl, name: ($('previewName') as HTMLInputElement).value.trim() || undefined, links: [...(currentProfile.alternateUrls ?? []), ...links].slice(0, 50) }),
     });
     if (!res.ok) throw new Error(String(res.status));
     const candidates = (await res.json()) as NameCandidate[];
@@ -978,9 +1013,10 @@ async function refreshExisting(links: string[]): Promise<void> {
     if (candidates.length > 0) {
       const lr = await fetch(`${API_BASE}/api/lists`, { credentials: 'include' }).catch(() => null);
       if (lr?.ok) lists = (await lr.json()) as MyList[];
+      if (sig !== lookupSignature) return;
     }
     lookupCandidates = candidates;
-    if (!choiceStillValid(pickedChoice, candidates)) pickedChoice = defaultChoice(candidates, currentProfile.profileUrl, normalizeUrlKey);
+    if (candidates.length === 0 || !choiceStillValid(pickedChoice, candidates)) pickedChoice = defaultChoice(candidates, currentProfile.profileUrl, normalizeUrlKey);
     renderExisting(box, candidates, lists);
     applySiteMarks();
   } catch (err) {
@@ -998,7 +1034,7 @@ function renderLookupFailure(box: HTMLElement, status: string): void {
   box.style.display = '';
   const title = document.createElement('div');
   title.className = 'existing-title';
-  title.textContent = status === '401' ? '尚未登入，無法確認網站上是否已有這位。' : status === '429' ? '查詢太頻繁，請稍後再試。' : '暫時無法確認網站上是否已有這位（查詢失敗）。';
+  title.textContent = status === '401' ? '尚未登入，無法確認網站上是否已有這位。' : status === '429' ? '查詢太頻繁，請稍後再試。' : '暫時無法確認網站上是否已有這位。';
   box.appendChild(title);
   const retry = document.createElement('button');
   retry.type = 'button';
@@ -1014,7 +1050,7 @@ function appendListButtons(parent: HTMLElement, artistId: string, lists: MyList[
   if (lists.length === 0) return;
   const label = document.createElement('div');
   label.className = 'group-label';
-  label.textContent = '加入我的分類：';
+  label.textContent = '加入我的收藏：';
   parent.appendChild(label);
   for (const l of lists) {
     const btn = document.createElement('button');
@@ -1037,10 +1073,11 @@ function appendListButtons(parent: HTMLElement, artistId: string, lists: MyList[
   }
 }
 
-// 加入成功後：直接看加進去的卡片長怎樣，並可以順手加入我的分類
-interface AddedCard { id: string; name: string; avatarUrl?: string; accounts?: { url: string; platformName?: string; name?: string }[] }
+// 加入成功後：直接看加進去的卡片長怎樣，可以把這次新增的連結逐條移除（走網站的復原：新增後一小時內），
+// 並可以順手加入我的分類。合併時卡片原本就有的連結不是這次加的，不給移除鈕。
+interface AddedCard { id: string; name: string; avatarUrl?: string; undoId?: number; accounts?: { url: string; platformName?: string; name?: string }[] }
 
-async function renderAdded(card: AddedCard | null): Promise<void> {
+async function renderAdded(card: AddedCard | null, before: ReadonlySet<string> = new Set()): Promise<void> {
   const box = $('addedBox');
   box.textContent = '';
   if (!card || typeof card.id !== 'string') { box.style.display = 'none'; return; }
@@ -1051,16 +1088,83 @@ async function renderAdded(card: AddedCard | null): Promise<void> {
   title.className = 'existing-title';
   title.textContent = '加入後的卡片：';
   box.appendChild(title);
-  const accounts = (card.accounts ?? []).map(a => ({ url: a.url, platformName: a.platformName ?? 'Link', ...(a.name ? { name: a.name } : {}) }));
-  box.appendChild(createCandidateCard({
-    id: card.id, name: card.name, avatarUrl: card.avatarUrl ?? '',
-    platforms: [...new Set(accounts.map(a => a.platformName))], accounts, sharedLinks: [],
-  }, `共 ${accounts.length} 個連結`));
-  const actions = document.createElement('div');
-  actions.className = 'existing-actions';
-  box.appendChild(actions);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'candidate-card';
+  const head = createCandidateCard({ id: card.id, name: card.name, avatarUrl: card.avatarUrl ?? '', platforms: [], accounts: [], sharedLinks: [] }, '');
+  head.querySelector('.candidate-links')?.remove();
+  head.className = '';
+  wrap.appendChild(head);
+  const status = document.createElement('div');
+  status.className = 'pn-hint';
+  const links = document.createElement('div');
+  links.className = 'candidate-links added-links';
+  let accounts = [...(card.accounts ?? [])];
+  const paint = (): void => {
+    links.textContent = '';
+    for (const acc of accounts) {
+      const row = document.createElement('div');
+      row.className = 'candidate-link';
+      row.style.borderLeftColor = brandColor(acc.url);
+      const platform = document.createElement('span');
+      platform.className = 'candidate-platform';
+      platform.textContent = acc.platformName ?? 'Link';
+      const label = document.createElement('span');
+      label.className = 'candidate-url';
+      label.textContent = acc.name ?? formatUrl(acc.url);
+      label.title = acc.url;
+      row.append(platform, label);
+      const mine = !before.has(normalizeUrlKey(acc.url));
+      if (card.undoId && mine && accounts.length > 1) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'pn-link-btn';
+        remove.textContent = '移除';
+        remove.setAttribute('aria-label', `移除連結 ${acc.url}`);
+        remove.addEventListener('click', async () => {
+          remove.disabled = true;
+          try {
+            const r = await fetch(`${API_BASE}/api/undo/${encodeURIComponent(String(card.undoId))}/link`, {
+              method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: acc.url }),
+            });
+            if (r.ok) { accounts = accounts.filter(a => a.url !== acc.url); status.textContent = '已移除'; paint(); return; }
+            const j = (await r.json().catch(() => ({}))) as { error?: string };
+            status.textContent = `移除失敗：${j.error ?? r.status}`;
+          } catch (err) { status.textContent = `移除失敗：${(err as Error).message}`; }
+          remove.disabled = false;
+        });
+        row.appendChild(remove);
+      } else if (!mine) {
+        const old = document.createElement('span');
+        old.className = 'pn-sub';
+        old.textContent = '原有';
+        row.appendChild(old);
+      }
+      links.appendChild(row);
+    }
+    const count = document.createElement('div');
+    count.className = 'pn-hint';
+    count.textContent = `共 ${accounts.length} 個連結`;
+    links.appendChild(count);
+  };
+  paint();
+  wrap.append(links, status);
+  box.appendChild(wrap);
+
+  // 「加入我的分類」放在卡片外、類型的上方
+  const actions = $('addedLists');
+  actions.textContent = '';
   const lr = await fetch(`${API_BASE}/api/lists`, { credentials: 'include' }).catch(() => null);
-  if (lr?.ok) appendListButtons(actions, card.id, (await lr.json()) as MyList[]);
+  if (!lr?.ok) return;
+  const myLists = (await lr.json()) as MyList[];
+  // 有選「按書籤直接加入」的收藏時，新加的卡片自動放進去（跟網站的「新增繪師」一樣）
+  const quickId = (await chrome.storage.local.get(QUICK_LIST_KEY))[QUICK_LIST_KEY] as string | undefined;
+  const quick = myLists.find(l => l.id === quickId);
+  if (quick && !quick.artistIds.includes(card.id)) {
+    const r = await fetch(`${API_BASE}/api/lists/${encodeURIComponent(quick.id)}/artists/${encodeURIComponent(card.id)}`, { method: 'PUT', credentials: 'include' }).catch(() => null);
+    if (r?.ok) { quick.artistIds = [...quick.artistIds, card.id]; panelToast(`已自動加入「${quick.name}」`); }
+  }
+  appendListButtons(actions, card.id, myLists);
 }
 
 function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: MyList[]): void {
@@ -1073,6 +1177,13 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
   title.textContent = sure ? '這個帳號已在網站上：' : '網站上已有名稱相近的繪師，請選擇：';
   box.appendChild(title);
 
+  // 單選：只有被選的這張卡（或「另外建立新卡」鍵）亮起
+  const select = (el: HTMLElement, value: string): void => {
+    pickedChoice = value === 'new' ? { forceNew: true } : { mergeInto: value };
+    box.querySelectorAll<HTMLElement>('.pick-btn, .pick-card').forEach(b => b.setAttribute('aria-pressed', String(b === el)));
+    applySiteMarks();
+  };
+
   const radio = (value: string, labelText: string, checked: boolean): HTMLElement => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -1080,12 +1191,7 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
     btn.dataset.value = value;
     btn.setAttribute('aria-pressed', String(checked));
     btn.textContent = labelText;
-    btn.addEventListener('click', () => {
-      pickedChoice = value === 'new' ? { forceNew: true } : { mergeInto: value };
-      // 單選：只有被按的這顆亮起
-      box.querySelectorAll<HTMLElement>('.pick-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-      applySiteMarks();
-    });
+    btn.addEventListener('click', () => select(btn, value));
     return btn;
   };
 
@@ -1093,8 +1199,23 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
     const item = document.createElement('div');
     item.className = 'existing-item';
     const isSure = !!currentProfile && isSameArtist(c, currentProfile.profileUrl, normalizeUrlKey);
-    item.appendChild(radio(c.id, isSure ? `是這位：補充到「${c.name}」` : `是同一位：加到「${c.name}」`, !!pickedChoice && 'mergeInto' in pickedChoice && pickedChoice.mergeInto === c.id));
-    item.appendChild(createCandidateCard(c));
+    // 整張卡就是選擇鍵：點卡片＝合併到這張。卡片裡的連結與按鈕照常各自運作，不算選擇
+    const picked = !!pickedChoice && 'mergeInto' in pickedChoice && pickedChoice.mergeInto === c.id;
+    const card = createCandidateCard(c);
+    const hint = document.createElement('div');
+    hint.className = 'pick-hint';
+    hint.textContent = isSure ? '是這位：點卡片補充到這張' : '是同一位的話，點卡片加到這張';
+    card.appendChild(hint);
+    card.classList.add('pick-card');
+    card.dataset.value = c.id;
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+    card.setAttribute('aria-pressed', String(picked));
+    card.setAttribute('aria-label', `合併到「${c.name}」`);
+    const choose = (): void => select(card, c.id);
+    card.addEventListener('click', e => { if (!(e.target as HTMLElement).closest('a, button')) choose(); });
+    card.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+    item.appendChild(card);
     const actions = document.createElement('div');
     actions.className = 'existing-actions';
     const open = document.createElement('a');
@@ -1103,7 +1224,6 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
     open.rel = 'noopener';
     open.textContent = '在網站上開啟';
     actions.append(open);
-    appendListButtons(actions, c.id, lists);
     item.appendChild(actions);
     box.appendChild(item);
   }
@@ -1121,11 +1241,17 @@ function renderExisting(box: HTMLElement, candidates: NameCandidate[], lists: My
 function applySiteMarks(): void {
   const label = submitLabel(lookupCandidates, pickedChoice);
   const btn = $('btnSubmit') as HTMLButtonElement;
-  if (btn.dataset.sending !== '1') { btn.textContent = label.text; btn.disabled = label.disabled; }
+  // 有候選卡時，點卡片只是選擇，真正送出要按這顆大確認鈕（避免誤觸就寫入）
+  const confirmText = lookupCandidates.length > 0 && !label.disabled ? `確認：${label.text}` : label.text;
+  if (btn.dataset.sending !== '1') {
+    const local = saveTarget === 'local';
+    btn.textContent = local ? '存到我的電腦' : confirmText;
+    btn.disabled = local ? false : label.disabled;
+  }
 
   const cand = pickedCandidate();
   const checked = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u));
-  const plan = cand ? planMerge(cand, checked, selectedTypes(), normalizeUrlKey) : null;
+  const plan = cand ? planMerge(cand, checked, [], normalizeUrlKey) : null;
   const have = cand ? new Set((cand.accounts ?? []).map(a => normalizeUrlKey(a.url))) : null;
   document.querySelectorAll<HTMLElement>('#previewList .preview-item').forEach(item => {
     const url = item.dataset.url ?? '';
@@ -1137,16 +1263,11 @@ function applySiteMarks(): void {
     badge.textContent = known ? '已在站上' : fresh ? '新增' : '';
     badge.className = 'site-badge' + (known ? ' known' : fresh ? ' fresh' : '');
   });
-  document.querySelectorAll<HTMLElement>('#typePicker .type-btn').forEach(b => {
-    const on = !!cand && (cand.types ?? []).includes(b.dataset.type ?? '');
-    b.classList.toggle('on-site', on);
-    b.title = on ? '網站上已有這個類型' : '';
-  });
   const summary = document.getElementById('mergeSummary');
   if (summary) {
     summary.textContent = cand && plan
       ? `站上已有 ${cand.accounts?.length ?? 0} 條連結；這次勾選 ${checked.length} 條，其中 ${plan.added.length} 條是新增` +
-        (plan.newTypes.length > 0 ? `，另新增 ${plan.newTypes.length} 個類型` : '')
+        ''
       : '';
   }
 }
@@ -1186,18 +1307,56 @@ function setSubmitting(submitting: boolean): void {
   applySiteMarks();
 }
 
-// 使用者勾選的繪師類型（沒勾＝未標示）；值與伺服器的類型 id 相同
-function selectedTypes(): string[] {
-  return [...document.querySelectorAll<HTMLElement>('#typePicker .type-btn[aria-pressed="true"]')].map(b => b.dataset.type ?? '').filter(Boolean);
+// 繪師類型改到存好之後再選（選填，不擋送出），所以送出時不帶類型。
+// 成功畫面的類型按鈕：存到網站的卡片用網站的類型投票（一人一類一票，再按收回）；私人卡片直接改本機資料
+type TypeTarget = { kind: 'site'; id: string } | { kind: 'local'; id: string };
+let typeTarget: TypeTarget | null = null;
+function paintTypes(on: ReadonlySet<string>): void {
+  document.querySelectorAll<HTMLElement>('#typePicker .type-btn').forEach(b => b.setAttribute('aria-pressed', String(on.has(b.dataset.type ?? ''))));
 }
-
-document.querySelectorAll<HTMLElement>('#typePicker .type-btn').forEach(btn => {
-  btn.addEventListener('click', () => { btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true')); applySiteMarks(); });
+async function showTypePicker(target: TypeTarget): Promise<void> {
+  typeTarget = target;
+  $('typeStatus').textContent = '';
+  paintTypes(new Set());
+  if (target.kind === 'local') {
+    paintTypes(new Set((await loadPrivate()).find(c => c.id === target.id)?.types ?? []));
+    return;
+  }
+  const r = await fetch(`${API_BASE}/api/artists/${encodeURIComponent(target.id)}/types`, { credentials: 'include' }).catch(() => null);
+  if (r?.ok) paintTypes(new Set(((await r.json()) as { type: string; myVote: number }[]).filter(t => t.myVote === 1).map(t => t.type)));
+}
+document.querySelectorAll<HTMLButtonElement>('#typePicker .type-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const target = typeTarget;
+    const type = btn.dataset.type ?? '';
+    if (!target || !type) return;
+    const turnOn = btn.getAttribute('aria-pressed') !== 'true';
+    btn.disabled = true;
+    try {
+      if (target.kind === 'local') {
+        const cards = await loadPrivate();
+        await storePrivate(cards.map(c => c.id !== target.id ? c : {
+          ...c, types: turnOn ? [...new Set([...(c.types ?? []), type])] : (c.types ?? []).filter(t => t !== type), updatedAt: Date.now(),
+        }));
+        btn.setAttribute('aria-pressed', String(turnOn));
+      } else {
+        const r = await fetch(`${API_BASE}/api/artists/${encodeURIComponent(target.id)}/types/vote`, {
+          method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, vote: turnOn ? 1 : 0 }),
+        });
+        if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? String(r.status));
+        paintTypes(new Set(((await r.json()) as { type: string; myVote: number }[]).filter(t => t.myVote === 1).map(t => t.type)));
+      }
+    } catch (err) { $('typeStatus').textContent = `存不進去：${(err as Error).message}`; }
+    btn.disabled = false;
+  });
 });
 
 async function submitArtist(explicit?: NameChoice): Promise<void> {
   if (!currentProfile) return;
   const choice = explicit ?? pickedChoice;
+  // 合併到既有卡片時，那張卡原本就有的連結不是這次新增的，成功畫面不給移除
+  const mergeTarget = choice && 'mergeInto' in choice ? lookupCandidates.find(c => c.id === choice.mergeInto) : undefined;
+  const before = new Set((mergeTarget?.accounts ?? []).map(a => normalizeUrlKey(a.url)));
 
   setSubmitting(true);
 
@@ -1216,12 +1375,12 @@ async function submitArtist(explicit?: NameChoice): Promise<void> {
         avatarUrl: currentProfile.avatarUrl && isWebUrl(currentProfile.avatarUrl) ? currentProfile.avatarUrl : undefined,
         extraLinks: checkedLinks.length > 0 ? checkedLinks : undefined,
         names: namesFor([currentProfile.profileUrl, ...checkedLinks]),
-        types: selectedTypes(),
       }, choice)),
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: '未知錯誤' }));
+      const err = await res.json().catch(() => ({ error: `伺服器回應異常（HTTP ${res.status}）` }));
+      if (res.status === 401) throw new Error('登入已過期，請回網站重新登入後再按重試');
       // 已有同名繪師：不默默合併，讓使用者選「加到那張」或「另建新卡」
       const candidates = parseNameExists(res.status, err);
       if (candidates) {
@@ -1234,8 +1393,11 @@ async function submitArtist(explicit?: NameChoice): Promise<void> {
 
     const added = (await res.json().catch(() => null)) as AddedCard | null;
     await chrome.storage.session.remove(getStorageKey(currentProfile.profileUrl));
+    $('successText').textContent = '已加入觀測！';
+    (document.querySelector('#successView a[data-site]') as HTMLElement).style.display = '';
     showView('successView');
-    void renderAdded(added);
+    void renderAdded(added, before);
+    if (added?.id) void showTypePicker({ kind: 'site', id: added.id });
   } catch (err) {
     setSubmitting(false);
     $('errorText').textContent = (err as Error).message;
@@ -1253,12 +1415,19 @@ async function init(): Promise<void> {
 
   const user = await checkAuth();
   if (user === 'error') { $('errorText').textContent = '連不上網站，請確認網路連線後重試'; showView('errorView'); return; }
-  if (!user) { showView('notLoggedIn'); return; }
+  loggedIn = !!user;
+  const savedTarget = (await chrome.storage.local.get('saveTarget')).saveTarget;
+  saveTarget = !loggedIn || savedTarget === 'local' ? 'local' : 'site';
+  paintSaveTarget();
+  $('statusBar').textContent = user ? `👤 ${user.username}` : '未登入';
 
-  $('statusBar').textContent = `已登入：${user.username}`;
-
-  const found = await fetchProfile();
+  // 切回偵測過的分頁時直接用上次的結果，不必再等頁面、等頭像（↻ 重新偵測會清掉）
+  const tabUrl = await currentTabUrl();
+  const cacheKey = tabUrl ? 'profileOf_' + tabUrl : null;
+  const cachedProfile = cacheKey ? ((await chrome.storage.session.get(cacheKey))[cacheKey] as ProfileData | undefined) : undefined;
+  const found = cachedProfile ?? await fetchProfileWithRetry();
   if (!found) { showView('notProfilePage'); return; }
+  if (cacheKey && !cachedProfile) void chrome.storage.session.set({ [cacheKey]: found });
   const profile = await resolveDlsiteCircles(found);
 
   const saved = await loadState(profile.profileUrl);
@@ -1266,6 +1435,7 @@ async function init(): Promise<void> {
   if (saved && saved.discoveredUrls.length > 0 && !avatarChanged) {
     saved.profile.avatarUrl = profile.avatarUrl || saved.profile.avatarUrl;
     saved.profile.name = profile.name || saved.profile.name;
+    saved.profile.alternateUrls = profile.alternateUrls ?? saved.profile.alternateUrls;
     renderFromState(saved);
   } else {
     if (avatarChanged) await chrome.storage.session.remove(getStorageKey(profile.profileUrl));
@@ -1286,15 +1456,72 @@ document.addEventListener('click', (e) => {
 
 // 改了名稱就重新查網站上有沒有同名的繪師（查詢本來就會帶名稱；連結變動時已經會查，名稱變動也要）
 $('previewName').addEventListener('input', () => scheduleLookup());
-$('btnSubmit').addEventListener('click', () => { void submitArtist(); });
-$('btnCancel').addEventListener('click', () => window.close());
+$('btnSubmit').addEventListener('click', () => { void (saveTarget === 'local' ? savePrivateCard() : submitArtist()); });
+// 存好之後回到這一頁的新增畫面：重讀側邊欄、重新偵測（剛存的那頁偵測快取已清掉）
+$('btnBackToNew').addEventListener('click', () => window.location.reload());
+function paintSaveTarget(): void {
+  document.querySelectorAll<HTMLButtonElement>('#saveTarget button').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.target === saveTarget));
+    if (b.dataset.target === 'site') { b.disabled = !loggedIn; b.title = loggedIn ? '卡片與收藏存在網站' : '登入後才能使用'; }
+    else b.title = '只存在這台電腦，不送到網站';
+  });
+  setPanelMode(saveTarget);
+}
+document.querySelectorAll<HTMLButtonElement>('#saveTarget button').forEach(b => b.addEventListener('click', () => {
+  const next = b.dataset.target === 'local' ? 'local' : 'site';
+  if (next === saveTarget || (next === 'site' && !loggedIn)) return;
+  saveTarget = next;
+  void chrome.storage.local.set({ saveTarget });
+  paintSaveTarget();
+  scheduleLookup();
+  applySiteMarks();
+}));
+
+// 存成私人卡片：所有資料只寫進 chrome.storage.local
+async function savePrivateCard(): Promise<void> {
+  if (!currentProfile) return;
+  setSubmitting(true);
+  try {
+    const checkedLinks = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u));
+    const urls = [...new Set([currentProfile.profileUrl, ...checkedLinks])];
+    const names = namesFor(urls) ?? {};
+    const links = urls.map(url => ({ url, platformName: identifyPlatform(url).name, ...(names[url] ? { name: names[url] } : {}) }));
+    const name = ($('previewName') as HTMLInputElement).value.trim() || currentProfile.name || links[0]?.url || '未命名';
+    const avatar = await makeThumb(currentProfile.avatarUrl);
+    const result = savePrivate(await loadPrivate(), { name, ...(avatar ? { avatar } : {}), links }, normalizeUrlKey, Date.now(), () => `local_${crypto.randomUUID()}`);
+    await storePrivate(result.cards);
+    await chrome.storage.session.remove(getStorageKey(currentProfile.profileUrl));
+    $('successText').textContent = result.merged ? `已併入你電腦裡的「${result.saved.name}」` : '已存到你的電腦';
+    const box = $('addedBox');
+    box.textContent = '';
+    box.style.display = '';
+    const paintSaved = async (): Promise<void> => {
+      const now = (await loadPrivate()).find(c => c.id === result.saved.id);
+      box.textContent = '';
+      if (!now) { box.textContent = '這張私人卡片已刪除'; return; }
+      openPrivateCard(now.id);
+      box.appendChild(privateCard(now, () => { void paintSaved(); void refreshPrivateViews(); }, await loadPrivateLists()));
+    };
+    $('addedLists').textContent = '';
+    await paintSaved();
+    void showTypePicker({ kind: 'local', id: result.saved.id });
+    (document.querySelector('#successView a[data-site]') as HTMLElement).style.display = 'none';
+    showView('successView');
+    void refreshPrivateViews();
+  } catch (err) {
+    setSubmitting(false);
+    $('errorText').textContent = `存到本機失敗：${(err as Error).message}`;
+    showView('errorView');
+  }
+}
 $('btnRetry').addEventListener('click', init);
 $('btnNameCancel').addEventListener('click', init);
 $('btnSmartDetect').addEventListener('click', smartDetectAll);
 function paintAutoDetect(): void {
   const btn = $('autoDetect');
   btn.setAttribute('aria-pressed', String(autoDetect));
-  btn.textContent = `開啟時自動偵測全部連結：${autoDetect ? '開' : '關'}`;
+  btn.textContent = `自動偵測：${autoDetect ? '開' : '關'}`;
+  btn.title = '打開時自動展開簡介裡的全部連結';
 }
 $('autoDetect').addEventListener('click', () => {
   autoDetect = !autoDetect;
@@ -1303,13 +1530,47 @@ $('autoDetect').addEventListener('click', () => {
   // 現在才打開，而且正在看預覽、還沒偵測過：順手跑一次
   if (autoDetect && $('profilePreview').style.display !== 'none') void smartDetectAll();
 });
+// 只重新偵測「這一頁」：清掉偵測快取、重讀側邊欄，不重新整理網頁本身
 $('btnRefresh').addEventListener('click', () => {
-  chrome.storage.session.clear().then(() => {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0]?.id) chrome.tabs.reload(tabs[0].id);
-    });
-    window.location.reload();
-  });
+  void chrome.storage.session.clear().then(() => window.location.reload());
 });
 
-init();
+// 偵測一直等不到時：重新整理網頁本身，等它載完（最多 20 秒）再清快取、重讀側邊欄重新偵測
+$('btnReloadPage').addEventListener('click', async () => {
+  const btn = $('btnReloadPage') as HTMLButtonElement;
+  btn.disabled = true;
+  $('loadingText').textContent = '重新整理網頁中…';
+  const [tab]: { id?: number }[] = await new Promise(r => chrome.tabs.query({ active: true, currentWindow: true }, r));
+  if (tab?.id !== undefined) {
+    const tabId = tab.id;
+    await new Promise<void>(resolve => {
+      const done = (): void => { chrome.tabs.onUpdated.removeListener(onUpdated); clearTimeout(timer); resolve(); };
+      const onUpdated = (id: number, info: { status?: string }): void => { if (id === tabId && info.status === 'complete') done(); };
+      const timer = setTimeout(done, 20_000);
+      chrome.tabs.onUpdated.addListener(onUpdated);
+      chrome.tabs.reload(tabId, { bypassCache: true });
+    });
+  }
+  await chrome.storage.session.clear();
+  window.location.reload();
+});
+
+void initPanel().catch(err => console.error('[DeadLive] panel init failed', err));
+void initPanelPrefs().catch(err => console.error('[DeadLive] panel prefs init failed', err));
+
+init().catch(err => {
+  console.error('[DeadLive] init failed', err);
+  $('errorText').textContent = `載入失敗：${(err as Error).message}`;
+  showView('errorView');
+});
+
+// 頭部標題點了開主站（新分頁；API_BASE 跟著開發／正式設定走）
+document.getElementById('homeLink')?.addEventListener('click', e => {
+  e.preventDefault();
+  void chrome.tabs.create({ url: `${API_BASE}/` });
+});
+
+async function currentTabUrl(): Promise<string | null> {
+  const [tab]: { url?: string }[] = await new Promise(r => chrome.tabs.query({ active: true, currentWindow: true }, r));
+  return tab?.url ?? null;
+}

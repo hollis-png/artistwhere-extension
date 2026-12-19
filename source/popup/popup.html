@@ -9,16 +9,50 @@
 <body>
   <div class="popup-container">
     <header>
-      <h1>繪師去哪了</h1>
-      <button id="btnRefresh" class="btn-refresh" title="重新偵測（清除快取）">↻</button>
+      <h1><a id="homeLink" class="home-link" href="#" title="開啟主站">繪師去哪了</a></h1>
+      <div id="saveTarget" class="save-target mode-switch" role="group" aria-label="模式：資料存在網站，或只存在這台電腦">
+        <button type="button" class="list-btn" data-target="site" aria-pressed="true">網站</button>
+        <button type="button" class="list-btn" data-target="local" aria-pressed="false">私人</button>
+      </div>
+      <button type="button" id="btnPanelPrefs" class="list-btn panel-prefs-btn" aria-pressed="false" aria-controls="panelPrefs" title="個人化">⚙</button>
     </header>
+    <div id="panelPrefs" class="panel-prefs" hidden>
+      <span class="panel-prefs-label">文字大小</span>
+      <button type="button" id="panelScaleDown" class="list-btn" aria-label="縮小">－</button>
+      <span id="panelScaleValue" class="panel-prefs-value">100%</span>
+      <button type="button" id="panelScaleUp" class="list-btn" aria-label="放大">＋</button>
+      <button type="button" id="panelScaleReset" class="list-btn">還原</button>
+    </div>
 
-    <button type="button" id="autoDetect" class="auto-detect" aria-pressed="false" title="開啟彈窗時自動展開簡介裡的連結（需要用到背景分頁的網站會短暫開啟分頁）">開啟時自動偵測全部連結：關</button>
-
+    <div class="top-row">
     <div id="statusBar" class="status-bar"></div>
+    <button type="button" id="autoDetect" class="auto-detect" aria-pressed="false" title="打開時自動展開簡介裡的全部連結">自動偵測：關</button>
+    </div>
+
+    <nav class="pn-nav" aria-label="側邊欄分頁">
+      <button type="button" id="pnTab-here" aria-pressed="true">這一頁</button>
+      <button type="button" id="pnTab-search" aria-pressed="false">瀏覽</button>
+    </nav>
+
+    <section id="pnPanel-search" hidden>
+      <div class="pn-search-row">
+        <button type="button" id="pnFavBtn" class="list-btn pn-fav-btn" aria-expanded="false" aria-controls="pnFav">★ 收藏<span id="pnFavBadge" class="pn-badge" hidden></span></button>
+        <input type="search" id="pnQuery" class="pn-input pn-search" placeholder="搜尋繪師名稱、別名或連結" aria-label="搜尋繪師">
+        <button type="button" id="pnFilterBtn" class="list-btn pn-filter-btn" aria-haspopup="dialog" aria-expanded="false">篩選</button>
+      </div>
+      <div id="pnFav" class="pn-fav-pop" hidden></div>
+      <div id="pnListBar" class="pn-list-bar" hidden></div>
+      <div id="pnSearchHint" class="pn-hint"></div>
+      <div id="pnResults"></div>
+    </section>
+
+    <section id="pnPanel-here">
+
+
 
     <div id="notProfilePage" class="message-box" style="display:none">
       <p>未偵測到個人頁面資料</p>
+      <button type="button" id="btnRefresh" class="btn secondary pn-small btn-redetect" title="清除這一頁的偵測快取再偵測一次，不會重新整理網頁">↻ 重新偵測這一頁</button>
       <p style="font-size:0.7rem; margin-top:0.5rem; opacity:0.7">請確認你在繪師的個人頁面，並嘗試重新整理頁面 (Ctrl+Shift+R) 後再試一次。YouTube 等 SPA 網站在切換頁面後需要重新整理才能偵測。</p>
     </div>
 
@@ -39,25 +73,18 @@
         <button id="btnSmartDetect" class="btn-smart btn-smart-top" title="智慧偵測所有內嵌連結">🔍 偵測全部</button>
       </div>
 
-      <div id="existingBox" class="existing-box" style="display:none"></div>
-
       <div class="source-url">
         <span class="label">來源</span>
         <span id="previewUrl"></span>
       </div>
 
-      <div class="type-picker" id="typePicker" role="group" aria-label="繪師類型">
-        <div class="type-picker-title">繪師類型（可複選，不確定就不選）</div>
-        <button type="button" class="type-btn" data-type="artist" aria-pressed="false">繪師</button>
-        <button type="button" class="type-btn" data-type="coser" aria-pressed="false">Coser</button>
-        <button type="button" class="type-btn" data-type="vtuber" aria-pressed="false">Vtuber</button>
-        <button type="button" class="type-btn" data-type="craft" aria-pressed="false">手工藝／模型</button>
-        <button type="button" class="type-btn" data-type="other" aria-pressed="false">其他</button>
-      </div>
+      <div id="existingBox" class="existing-box" style="display:none"></div>
+
+
+
 
       <div class="actions">
         <button id="btnSubmit" class="btn primary">加入觀測</button>
-        <button id="btnCancel" class="btn secondary">取消</button>
       </div>
 
       <div id="previewSection" class="collapsible-section" style="display:none">
@@ -82,9 +109,20 @@
     </div>
 
     <div id="successView" class="message-box" style="display:none">
-      <p class="success-text">已加入觀測！</p>
+      <p id="successText" class="success-text">已加入觀測！</p>
       <div id="addedBox" class="existing-box" style="display:none"></div>
+      <div id="addedLists" class="existing-actions added-lists"></div>
+      <div class="type-picker" id="typePicker" role="group" aria-label="類型">
+        <div class="type-picker-title">類型</div>
+        <button type="button" class="type-btn" data-type="artist" aria-pressed="false">繪師</button>
+        <button type="button" class="type-btn" data-type="coser" aria-pressed="false">Coser</button>
+        <button type="button" class="type-btn" data-type="vtuber" aria-pressed="false">Vtuber</button>
+        <button type="button" class="type-btn" data-type="craft" aria-pressed="false">手工藝／模型</button>
+        <button type="button" class="type-btn" data-type="other" aria-pressed="false">其他</button>
+        <div id="typeStatus" class="pn-hint"></div>
+      </div>
       <a href="#" data-site target="_blank" rel="noopener" class="btn primary">前往查看</a>
+      <button type="button" id="btnBackToNew" class="btn secondary pn-small btn-back-new">← 回到新增頁</button>
     </div>
 
     <div id="nameChoiceView" class="message-box" style="display:none">
@@ -99,8 +137,10 @@
     </div>
 
     <div id="loading" class="message-box">
-      <p>讀取中...</p>
+      <p id="loadingText">讀取中...</p>
+      <button type="button" id="btnReloadPage" class="btn secondary pn-small" title="網頁還沒載好、或切頁後抓不到時用：重新整理網頁，載完再偵測一次">↻ 連同網頁重新整理</button>
     </div>
+    </section>
   </div>
 
   <script src="popup.js"></script>

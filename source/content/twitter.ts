@@ -33,6 +33,11 @@ function nameFromTitle(): string {
   return /^(.*)\s\(@[^)]+\)\s\/\sX$/.exec(document.title.trim().replace(/^\(\d+\+?\)\s*/, ''))?.[1]?.trim() ?? '';
 }
 
+/** 主機名稱才是 t.co；不能用「網址含 t.co」：deviantart.com（art.com）、about.com 這類也含有，會被誤丟 */
+function isTcoHost(url: string): boolean {
+  try { return new URL(url).hostname.replace(/^www\./, '').toLowerCase() === 't.co'; } catch { return false; }
+}
+
 async function extractTwitterProfile(): Promise<ProfileData | null> {
   const username = window.location.pathname.split('/').filter(Boolean)[0];
   const userNameEl = document.querySelector('[data-testid="UserName"]');
@@ -93,13 +98,13 @@ async function extractTwitterProfile(): Promise<ProfileData | null> {
       // 唯一可靠的方式是實際發請求解析 t.co 的跳轉目的地，交給背景 service worker
       // 處理（不受 content script 的頁面 CORS 限制）。
       const resolved = await resolveTcoUrl(href);
-      if (resolved && resolved.startsWith('http') && !resolved.includes('t.co')) {
+      if (resolved && resolved.startsWith('http') && !isTcoHost(resolved)) {
         return resolved.replace(/\/$/, '');
       }
 
       const text = a.textContent?.trim() ?? '';
       const cleaned = text.replace(/^https?:\/\//, '').replace(/…$/, '');
-      if (cleaned && !cleaned.includes('t.co')) {
+      if (cleaned && !isTcoHost('https://' + cleaned)) {
         return 'https://' + cleaned;
       }
       return null;
@@ -157,6 +162,9 @@ registerSingleListener('__deadliveTwitterListener', (message, _sender, sendRespo
       } else {
         sendResponse({ type: 'NOT_PROFILE_PAGE' });
       }
+    }).catch(err => {
+      console.error('[DeadLive] 抽取失敗', err);
+      sendResponse({ type: 'NOT_PROFILE_PAGE' });
     });
     return true;
   }
