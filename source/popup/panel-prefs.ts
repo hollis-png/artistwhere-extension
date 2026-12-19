@@ -1,4 +1,5 @@
-// 側邊欄的個人化：目前只有文字大小（整個側邊欄一起縮放），存在這台瀏覽器。
+// 側邊欄的個人化：文字大小（整個側邊欄一起縮放）、亮暗主題，存在這台瀏覽器。
+import { initTheme, setThemePref, getThemePref, type ThemePref } from '../shared/theme';
 // 頭部 ⚙ 打開設定列；在側邊欄裡按住 Ctrl 滾滾輪（或觸控板捏合）也能調。
 const KEY = 'panelScale';
 const MIN = 70;
@@ -24,7 +25,19 @@ function setScale(n: number): void {
   void chrome.storage.local.set({ [KEY]: scale });
 }
 
+/** 主題三顆按鈕：亮起的是目前設定 */
+function paintTheme(pref: ThemePref): void {
+  document.querySelectorAll<HTMLButtonElement>('[data-theme-pref]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themePref === pref)));
+}
+
 export async function initPanelPrefs(): Promise<void> {
+  await initTheme(paintTheme);
+  paintTheme(getThemePref());
+  document.querySelectorAll<HTMLButtonElement>('[data-theme-pref]').forEach(b => b.addEventListener('click', () => {
+    const pref = b.dataset.themePref as ThemePref;
+    paintTheme(pref);
+    void setThemePref(pref);
+  }));
   const saved = (await chrome.storage.local.get(KEY))[KEY];
   scale = typeof saved === 'number' && Number.isFinite(saved) ? clamp(saved) : 100;
   apply();
@@ -40,6 +53,9 @@ export async function initPanelPrefs(): Promise<void> {
   document.getElementById('panelScaleDown')?.addEventListener('click', () => setScale(scale - STEP));
   document.getElementById('panelScaleUp')?.addEventListener('click', () => setScale(scale + STEP));
   document.getElementById('panelScaleReset')?.addEventListener('click', () => setScale(100));
+  document.getElementById('btnGrantSettings')?.addEventListener('click', () => {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('welcome/welcome.html') });
+  });
 
   document.addEventListener('wheel', e => {
     if (!e.ctrlKey) return;

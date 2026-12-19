@@ -2,9 +2,10 @@ import { parseNameExists, candidateLabel, candidateReason, withChoice, isSameArt
 import { brandIconSvg } from '../shared/platform-icons';
 import { brandColor } from '../shared/brand-color';
 import { displayAvatar as displayAvatarUrl } from './avatar-url';
+import { grantBase, grantPatterns } from '../shared/grant';
 import { initPanel, refreshPrivateViews, setPanelMode, QUICK_LIST_KEY, panelToast } from './panel';
 import { initPanelPrefs } from './panel-prefs';
-import { savePrivate } from '../shared/private-cards';
+import { savePrivate, type PrivateCard } from '../shared/private-cards';
 import { loadPrivate, storePrivate, makeThumb, loadPrivateLists } from './private-store';
 import { privateCard, openPrivateCard } from './private-panel';
 import { identifyPlatform } from '../vendor/platforms';
@@ -238,6 +239,16 @@ async function injectScript(tabId: number, file: string): Promise<boolean> {
   }
 }
 
+// 側邊欄開著時切到別的網站，點圖示時給的臨時權限（activeTab）不會跟過去：沒有專屬腳本、也不在網站權限清單的網站
+// 注入會被擋。這時記下網站來源，停止重試，畫面請使用者按「允許讀取」（選用權限，只針對這一個網站）。
+let needsGrant: string | null = null;
+async function lacksAccess(url: string): Promise<string | null> {
+  try {
+    const has = await chrome.permissions.contains({ origins: [`${new URL(url).origin}/*`] });
+    return has ? null : grantBase(url);
+  } catch { return null; }
+}
+
 async function fetchProfile(): Promise<ProfileData | null> {
   const tabs: { id?: number; url?: string }[] = await new Promise(r => chrome.tabs.query({ active: true, currentWindow: true }, r));
   const tab = tabs[0];
@@ -250,7 +261,7 @@ async function fetchProfile(): Promise<ProfileData | null> {
     const direct = await askProfile(tab.id);
     if (direct) return direct;
   }
-  if (!(await injectScript(tab.id, file))) return null;
+  if (!(await injectScript(tab.id, file))) { needsGrant = await lacksAccess(tab.url); return null; }
   return askProfile(tab.id);
 }
 
@@ -264,6 +275,7 @@ async function fetchProfileWithRetry(): Promise<ProfileData | null> {
   for (let attempt = 1; attempt <= PROFILE_RETRY_TIMES; attempt++) {
     const found = await fetchProfile();
     if (found) best = found;
+    if (!found && needsGrant) return null;
     if (found?.avatarUrl) return found;
     const [tab]: { url?: string }[] = await new Promise(r => chrome.tabs.query({ active: true, currentWindow: true }, r));
     if (!tab?.url || !isProfilePageUrl(tab.url) || isNonAccount(tab.url)) return best;
@@ -305,7 +317,7 @@ async function resolveDlsiteCircles(profile: ProfileData): Promise<ProfileData> 
 }
 
 function showView(viewId: string): void {
-  for (const id of ['loading', 'notProfilePage', 'notLoggedIn', 'profilePreview', 'successView', 'errorView', 'nameChoiceView']) {
+  for (const id of ['loading', 'needsGrant', 'notProfilePage', 'notLoggedIn', 'profilePreview', 'successView', 'errorView', 'nameChoiceView']) {
     $(id).style.display = id === viewId ? '' : 'none';
   }
 }
@@ -984,10 +996,10 @@ function scheduleLookup(): void {
     lookupSignature = '';
     lookupCandidates = [];
     pickedChoice = undefined;
-    $('existingBox').style.display = 'none';
-    applySiteMarks();
+    void refreshLocalMatch();
     return;
   }
+  localMatch = null;
   const links = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u)).slice(0, 50);
   const signature = JSON.stringify([currentProfile.profileUrl, ($('previewName') as HTMLInputElement).value.trim(), links]);
   if (signature === lookupSignature) return;
@@ -995,6 +1007,30 @@ function scheduleLookup(): void {
   clearTimeout(lookupTimer);
   // 連結一直在變（展開、勾選）時合併成一次查詢
   lookupTimer = setTimeout(() => { void refreshExisting(links); }, 500);
+}
+
+// 私人模式：比對自己電腦裡的私人卡片（只比連結，跟存檔時併卡的規則一樣），不查網站。
+// 有重疊就顯示那張卡，主按鈕改成「補充到「某某」」，連結清單標「已存過／新增」
+let localMatch: PrivateCard | null = null;
+async function refreshLocalMatch(): Promise<void> {
+  const box = $('existingBox');
+  if (!currentProfile) return;
+  const checked = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u));
+  const keys = new Set([currentProfile.profileUrl, ...checked].map(normalizeUrlKey));
+  const matches = (await loadPrivate()).filter(c => c.links.some(l => keys.has(normalizeUrlKey(l.url))));
+  localMatch = matches[0] ?? null;
+  box.textContent = '';
+  if (!localMatch) { box.style.display = 'none'; applySiteMarks(); return; }
+  const same = localMatch.links.filter(l => keys.has(normalizeUrlKey(l.url))).length;
+  const title = document.createElement('div');
+  title.className = 'existing-title';
+  title.textContent = '🔒 你的私人卡片裡已經有這位：';
+  const note = document.createElement('p');
+  note.className = 'existing-note';
+  note.textContent = `有 ${same} 條相同的連結，存檔會補進這張卡，不會另開一張。${matches.length > 1 ? `另有 ${matches.length - 1} 張私人卡片也有相同連結。` : ''}`;
+  box.append(title, privateCard(localMatch, () => void refreshLocalMatch(), await loadPrivateLists()), note);
+  box.style.display = '';
+  applySiteMarks();
 }
 
 async function refreshExisting(links: string[]): Promise<void> {
@@ -1245,14 +1281,17 @@ function applySiteMarks(): void {
   const confirmText = lookupCandidates.length > 0 && !label.disabled ? `確認：${label.text}` : label.text;
   if (btn.dataset.sending !== '1') {
     const local = saveTarget === 'local';
-    btn.textContent = local ? '存到我的電腦' : confirmText;
+    btn.textContent = local ? (localMatch ? `補充到「${localMatch.name}」` : '存到我的電腦') : confirmText;
     btn.disabled = local ? false : label.disabled;
   }
 
   const cand = pickedCandidate();
   const checked = [...allDiscoveredUrls].filter(u => !uncheckedUrls.has(u) && !isNonAccount(u));
   const plan = cand ? planMerge(cand, checked, [], normalizeUrlKey) : null;
-  const have = cand ? new Set((cand.accounts ?? []).map(a => normalizeUrlKey(a.url))) : null;
+  const localMode = saveTarget === 'local';
+  const have = localMode
+    ? (localMatch ? new Set(localMatch.links.map(l => normalizeUrlKey(l.url))) : null)
+    : cand ? new Set((cand.accounts ?? []).map(a => normalizeUrlKey(a.url))) : null;
   document.querySelectorAll<HTMLElement>('#previewList .preview-item').forEach(item => {
     const url = item.dataset.url ?? '';
     const badge = item.querySelector<HTMLElement>('.site-badge');
@@ -1260,7 +1299,7 @@ function applySiteMarks(): void {
     const nonAccount = isNonAccount(url);
     const known = !!have && !nonAccount && have.has(normalizeUrlKey(url));
     const fresh = !!have && !nonAccount && !known;
-    badge.textContent = known ? '已在站上' : fresh ? '新增' : '';
+    badge.textContent = known ? (localMode ? '已存過' : '已在站上') : fresh ? '新增' : '';
     badge.className = 'site-badge' + (known ? ' known' : fresh ? ' fresh' : '');
   });
   const summary = document.getElementById('mergeSummary');
@@ -1426,6 +1465,7 @@ async function init(): Promise<void> {
   const cacheKey = tabUrl ? 'profileOf_' + tabUrl : null;
   const cachedProfile = cacheKey ? ((await chrome.storage.session.get(cacheKey))[cacheKey] as ProfileData | undefined) : undefined;
   const found = cachedProfile ?? await fetchProfileWithRetry();
+  if (!found && needsGrant) { showNeedsGrant(needsGrant); return; }
   if (!found) { showView('notProfilePage'); return; }
   if (cacheKey && !cachedProfile) void chrome.storage.session.set({ [cacheKey]: found });
   const profile = await resolveDlsiteCircles(found);
@@ -1488,7 +1528,9 @@ async function savePrivateCard(): Promise<void> {
     const links = urls.map(url => ({ url, platformName: identifyPlatform(url).name, ...(names[url] ? { name: names[url] } : {}) }));
     const name = ($('previewName') as HTMLInputElement).value.trim() || currentProfile.name || links[0]?.url || '未命名';
     const avatar = await makeThumb(currentProfile.avatarUrl);
-    const result = savePrivate(await loadPrivate(), { name, ...(avatar ? { avatar } : {}), links }, normalizeUrlKey, Date.now(), () => `local_${crypto.randomUUID()}`);
+    // 原始頭像網址只記在本機，公開到網站時才送（網站不收縮圖 data URL）
+    const avatarSrc = currentProfile.avatarUrl && isWebUrl(currentProfile.avatarUrl) ? currentProfile.avatarUrl : undefined;
+    const result = savePrivate(await loadPrivate(), { name, ...(avatar ? { avatar } : {}), ...(avatarSrc ? { avatarSrc } : {}), links }, normalizeUrlKey, Date.now(), () => `local_${crypto.randomUUID()}`);
     await storePrivate(result.cards);
     await chrome.storage.session.remove(getStorageKey(currentProfile.profileUrl));
     $('successText').textContent = result.merged ? `已併入你電腦裡的「${result.saved.name}」` : '已存到你的電腦';
@@ -1553,6 +1595,22 @@ $('btnReloadPage').addEventListener('click', async () => {
   }
   await chrome.storage.session.clear();
   window.location.reload();
+});
+
+function showNeedsGrant(base: string): void {
+  $('grantHost').textContent = base;
+  $('btnGrant').textContent = `允許讀取 ${base}`;
+  showView('needsGrant');
+}
+// 一定要在按鈕的 click 裡直接呼叫 permissions.request（使用者手勢），中間不能先 await 別的東西
+$('btnGrant').addEventListener('click', () => {
+  const base = needsGrant;
+  if (!base) return;
+  // 整個網域一起允許（含子網域）：Fanbox 這類每位創作者一個子網域的網站，不會每換一位就再問
+  chrome.permissions.request({ origins: grantPatterns(base) }, granted => {
+    if (!granted) { $('grantHint').textContent = '沒有允許，這個網站就讀不到。想改變主意可以再按一次。'; return; }
+    void chrome.storage.session.clear().then(() => window.location.reload());
+  });
 });
 
 void initPanel().catch(err => console.error('[DeadLive] panel init failed', err));

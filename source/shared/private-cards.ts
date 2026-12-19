@@ -1,4 +1,4 @@
-// 私人卡片：使用者自己整理、只存在這台瀏覽器（chrome.storage.local），從不送到網站。
+// 私人卡片：使用者自己整理、只存在這台瀏覽器（chrome.storage.local）。只有使用者按「公開到網站」才會送出（extension/shared/publish.ts）。
 // 這裡只放純函式（合併、驗證匯入檔），讀寫 storage 由呼叫端負責，方便測試。
 
 export const PRIVATE_CARDS_KEY = 'privateCards';
@@ -12,7 +12,8 @@ const MAX_URL = 2048;
 // 頭像是壓過的小圖 data URL；太大就不收，避免一個匯入檔吃光 10MB 配額
 const MAX_AVATAR = 60_000;
 
-export interface PrivateLink { url: string; platformName: string; name?: string }
+/** dead：使用者手動標失聯（私人卡片不自己偵測，見 private-status.ts） */
+export interface PrivateLink { url: string; platformName: string; name?: string; dead?: true; deadAt?: number }
 export interface PrivateCard {
   id: string;
   name: string;
@@ -22,6 +23,11 @@ export interface PrivateCard {
   types?: string[];
   /** 放在哪些私人分類（PrivateList.id）；沒有＝未分類 */
   listIds?: string[];
+  /** 原始頭像網址（只記在本機）：公開到網站時一起送，網站才有頭像；縮圖 data URL 網站不收 */
+  avatarSrc?: string;
+  /** 已公開到網站：對應的網站卡片 id 與時間。從網站複製來的卡也會記，之後「同步」只補新連結 */
+  publishedId?: string;
+  publishedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -33,6 +39,8 @@ export interface PrivateInput {
   avatar?: string;
   links: PrivateLink[];
   types?: string[];
+  avatarSrc?: string;
+  publishedId?: string;
 }
 
 /**
@@ -55,6 +63,8 @@ export function savePrivate(
       ...(input.avatar ? { avatar: input.avatar } : {}),
       links: dedupeLinks(input.links, keyOf),
       ...(input.types?.length ? { types: [...input.types] } : {}),
+      ...(input.avatarSrc ? { avatarSrc: input.avatarSrc } : {}),
+      ...(input.publishedId ? { publishedId: input.publishedId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -66,6 +76,8 @@ export function savePrivate(
     ...(input.avatar ? { avatar: input.avatar } : {}),
     links: dedupeLinks([...target.links, ...input.links], keyOf),
     ...(input.types?.length ? { types: [...new Set([...(target.types ?? []), ...input.types])] } : {}),
+    ...(input.avatarSrc ? { avatarSrc: input.avatarSrc } : {}),
+    ...(input.publishedId && !target.publishedId ? { publishedId: input.publishedId } : {}),
     updatedAt: now,
   };
   return { cards: cards.map(c => (c.id === target.id ? saved : c)), saved, merged: true };
@@ -148,10 +160,12 @@ export function parseImport(text: string): { cards: PrivateCard[]; lists: Privat
     if (!isStr(c?.id, 100) || !c.id || !isStr(c.name, MAX_TEXT) || !Array.isArray(c.links)) { skipped++; continue; }
     const links = c.links.slice(0, MAX_LINKS)
       .filter((l): l is PrivateLink => isWebUrl(l?.url) && isStr(l.platformName, MAX_TEXT) && (l.name === undefined || isStr(l.name, MAX_TEXT)))
-      .map(l => ({ url: l.url, platformName: l.platformName, ...(l.name ? { name: l.name } : {}) }));
+      .map(l => ({ url: l.url, platformName: l.platformName, ...(l.name ? { name: l.name } : {}), ...(l.dead === true ? { dead: true as const, ...(typeof l.deadAt === 'number' ? { deadAt: l.deadAt } : {}) } : {}) }));
     const avatar = isStr(c.avatar, MAX_AVATAR) && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(c.avatar) ? c.avatar : undefined;
     const types = Array.isArray(c.types) ? c.types.filter(t => isStr(t, 20)) : [];
     const createdAt = typeof c.createdAt === 'number' ? c.createdAt : 0;
+    const avatarSrc = isWebUrl(c.avatarSrc) ? c.avatarSrc : undefined;
+    const publishedId = isStr(c.publishedId, 100) && c.publishedId ? c.publishedId : undefined;
     const inLists = Array.isArray(c.listIds) ? [...new Set(c.listIds.filter(x => typeof x === 'string' && listIds.has(x)))] : [];
     cards.push({
       id: c.id,
@@ -160,6 +174,8 @@ export function parseImport(text: string): { cards: PrivateCard[]; lists: Privat
       links,
       ...(types.length ? { types } : {}),
       ...(inLists.length ? { listIds: inLists } : {}),
+      ...(avatarSrc ? { avatarSrc } : {}),
+      ...(publishedId ? { publishedId, ...(typeof c.publishedAt === 'number' ? { publishedAt: c.publishedAt } : {}) } : {}),
       createdAt,
       updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : createdAt,
     });

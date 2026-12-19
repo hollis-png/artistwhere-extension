@@ -24,5 +24,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+// 第一次安裝時打開說明頁（講怎麼用、讓使用者自己選要不要先允許網站權限）；更新時不打擾
+chrome.runtime.onInstalled.addListener(details => {
+  if (details.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('welcome/welcome.html') });
+});
+
 // 按工具列圖示就打開右側常駐的側邊欄（取代原本的彈出小視窗）
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(err => console.error('[DeadLive] sidePanel', err));

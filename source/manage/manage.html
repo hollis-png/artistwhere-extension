@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>我的私人卡片 - 繪師去哪了 助手</title>
+  <link rel="stylesheet" href="manage.css">
+</head>
+<body>
+  <header class="mg-top">
+    <h1>🔒 我的私人卡片</h1>
+    <div class="mg-search">
+      <input type="search" id="q" placeholder="搜尋名稱或連結網址，也能用 site:pixiv、link>=3 這類條件" autocomplete="off">
+      <button type="button" id="filterBtn">篩選</button>
+    </div>
+    <div class="mg-actions">
+      <div class="mg-seg" role="group" aria-label="顯示方式">
+        <button type="button" id="viewCards" aria-pressed="true">卡片</button>
+        <button type="button" id="viewList" aria-pressed="false">列表</button>
+      </div>
+      <button type="button" id="exportBtn">匯出備份</button>
+      <button type="button" id="importBtn">匯入備份</button>
+    </div>
+  </header>
+
+  <main>
+    <nav class="mg-folders" id="folders" aria-label="收藏夾"></nav>
+    <div class="mg-folderbar" id="folderBar" hidden></div>
+    <div class="mg-batch" id="batch" hidden></div>
+    <p class="mg-summary" id="summary" role="status"></p>
+    <section class="mg-grid" id="grid"></section>
+  </main>
+
+  <dialog id="editor" class="mg-editor"></dialog>
+  <div class="mg-toast" id="toast" role="status" hidden></div>
+  <script src="manage.js"></script>
+</body>
+</html>

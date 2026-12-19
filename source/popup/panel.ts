@@ -1,19 +1,24 @@
 // 側邊欄的三個分頁：「這一頁」（原本的新增流程，在 popup.ts）、「搜尋」、「收藏」。
 // 搜尋與收藏都只用網站現有的 API（/api/artists 整份清單、/api/lists 系列），用登入的 cookie 呼叫。
-import { matchArtist } from '../vendor/public/search';
+import { matchArtist, normalizeUrlKey } from '../vendor/public/search';
 import { parseQuery, matchesConditions, hasConditions } from '../vendor/public/query';
 import { toggleFilterPopover, injectFilterCss } from '../vendor/public/filter-builder';
 import { brandColor } from '../shared/brand-color';
 import { isProfilePageUrl } from '../shared/profile-page';
 import { displayAvatar } from './avatar-url';
 import { renderPrivateSection, searchPrivate, privateCard } from './private-panel';
-import { loadPrivateLists } from './private-store';
+import { loadPrivateLists, loadPrivate } from './private-store';
+import { openPublish } from './publish-ui';
+import { loadSiteStatus } from './site-status';
+import { siteArtistsToPrivate, urlsToPrivate, privateIntoList, deletePrivateCards, restorePrivateCards } from './private-copy';
+import { setDragBubble } from '../shared/drag-bubble';
+import { setCardDrag, readCardDrag, droppedUrls, dragKind, type DragSiteArtist } from '../shared/card-drag';
 
 declare const __API_BASE__: string;
 const API_BASE = __API_BASE__;
 
 interface PanelAccount { url: string; status: 'alive' | 'dead'; platformName: string; name?: string }
-interface PanelArtist { id: string; name: string; avatarUrl: string; aliases?: string[]; accounts: PanelAccount[] }
+interface PanelArtist { id: string; name: string; avatarUrl: string; aliases?: string[]; types?: string[]; accounts: PanelAccount[] }
 interface PanelList { id: string; name: string; isDefault?: boolean; shareToken?: string | null; artistIds: string[] }
 
 type Tab = 'here' | 'search';
@@ -24,15 +29,8 @@ let quickListId: string | null = null;
 /** 書籤（☆）會加進的收藏：選了就用它，沒選或已刪除就用「我的最愛」 */
 const quickTarget = (): PanelList | undefined => lists.find(l => l.id === quickListId) ?? lists.find(l => l.isDefault);
 
-/** 側邊欄底部的小提示，幾秒後自動消失 */
-export function panelToast(text: string): void {
-  document.querySelector('.dl-toast')?.remove();
-  const t = el('div', 'dl-toast', text);
-  t.setAttribute('role', 'status');
-  document.body.appendChild(t);
-  setTimeout(() => t.classList.add('out'), 2200);
-  setTimeout(() => t.remove(), 2600);
-}
+export { panelToast } from './toast';
+import { panelToast } from './toast';
 const SEARCH_LIMIT = 30;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -205,6 +203,7 @@ async function runSearch(): Promise<void> {
   const q = (byId('pnQuery') as HTMLInputElement).value;
   const mine = mode === 'local' ? await searchPrivate(q).catch(() => []) : [];
   const myLists = await loadPrivateLists().catch(() => []);
+  privateKeys = new Set((await loadPrivate().catch(() => [])).flatMap(c => c.links.map(l => normalizeUrlKey(l.url))));
   const paintMine = (): void => {
     if (mine.length === 0) return;
     box.appendChild(el('div', 'pn-group-label', `🔒 我的私人卡片（${mine.length}）`));
@@ -231,8 +230,50 @@ async function runSearch(): Promise<void> {
   for (const a of found) box.appendChild(searchCard(a));
 }
 
+// 私人卡片裡已有的連結（正規化後）：網站繪師卡片上標「已存」，避免重複存
+let privateKeys = new Set<string>();
+const inPrivate = (a: PanelArtist): boolean => a.accounts.some(x => privateKeys.has(normalizeUrlKey(x.url)));
+
+/** 拖曳和複製用：網站繪師的精簡資料，頭像補成完整網址 */
+function dragArtist(a: PanelArtist): DragSiteArtist {
+  return {
+    id: a.id, name: a.name, accounts: a.accounts, ...(a.types?.length ? { types: a.types } : {}),
+    ...(a.avatarUrl ? { avatarUrl: a.avatarUrl.startsWith('/') ? API_BASE + a.avatarUrl : a.avatarUrl } : {}),
+  };
+}
+
+/** 把網站上的繪師複製成私人卡片（只存還在的連結）。有相同連結的私人卡片就併進去 */
+async function copyToPrivate(a: PanelArtist): Promise<void> {
+  const r = await siteArtistsToPrivate([dragArtist(a)]);
+  for (const x of a.accounts) privateKeys.add(normalizeUrlKey(x.url));
+  panelToast(r.merged ? `已併入私人卡片「${r.names[0]}」` : `已存成私人卡片：${a.name}`);
+}
+
+function privateButton(a: PanelArtist, onDone: () => void): HTMLButtonElement {
+  const saved = inPrivate(a);
+  const b = el('button', 'list-btn pn-star', saved ? '🔒 已存' : '🔒 ＋私人');
+  b.type = 'button';
+  b.title = saved ? '你的私人卡片已有這位（再按一次會把網站上的新連結補進去）' : '複製成私人卡片，只存在這台電腦';
+  b.setAttribute('aria-pressed', String(saved));
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await copyToPrivate(a); } catch (err) { panelToast(`存不進去：${(err as Error).message}`); }
+    b.disabled = false;
+    onDone();
+  });
+  return b;
+}
+
 function searchCard(a: PanelArtist): HTMLElement {
   const card = el('div', 'pn-card pn-click');
+  // 可以拖到下方出現的收藏、私人收藏夾，或拖到旁邊分頁的整理頁
+  card.draggable = true;
+  card.addEventListener('dragstart', e => {
+    setCardDrag(e.dataTransfer, { kind: 'site', artists: [dragArtist(a)] });
+    setDragBubble(e.dataTransfer, a.name, card.querySelector('img')?.src);
+    card.classList.add('pn-dragging');
+  });
+  card.addEventListener('dragend', () => card.classList.remove('pn-dragging'));
   const open = expandedId === a.id;
   card.setAttribute('role', 'button');
   card.tabIndex = 0;
@@ -241,7 +282,9 @@ function searchCard(a: PanelArtist): HTMLElement {
   const title = el('div', 'pn-title');
   title.append(el('div', 'pn-name', a.name), statLine(a));
   head.append(avatar(a, 40), title);
-  const fav = quickTarget();
+  // 私人模式：卡片右上是「存成私人卡片」，網站收藏用不到
+  if (mode === 'local') head.appendChild(privateButton(a, () => { void runSearch(); }));
+  const fav = mode === 'local' ? undefined : quickTarget();
   if (fav) {
     const star = el('button', 'list-btn pn-star');
     star.type = 'button';
@@ -275,6 +318,7 @@ function searchCard(a: PanelArtist): HTMLElement {
     card.appendChild(linkRows(a));
     const actions = el('div', 'pn-row');
     actions.appendChild(siteButton(a.id));
+    if (mode === 'site') actions.appendChild(privateButton(a, () => card.replaceWith(searchCard(a))));
     card.append(actions, listChips(a.id, () => void refreshFavBadge()));
   }
   const toggle = (): void => {
@@ -505,8 +549,7 @@ async function activeTabUrl(): Promise<string | null> {
   return tab?.url ?? null;
 }
 
-// 側邊欄一直開著：換分頁或網址變了，「這一頁」要重讀。正在看搜尋或收藏時不打斷，
-// 除非新網址是繪師個人頁（那就直接跳回「這一頁」）
+// 側邊欄一直開著：換分頁或網址變了，「這一頁」要重讀。正在看「瀏覽」時一律不打斷
 function followTabs(): void {
   let lastUrl: string | null = null;
   void activeTabUrl().then(u => { lastUrl = u; });
@@ -519,8 +562,9 @@ function followTabs(): void {
       // 網頁還在載入就先不動，等載入完成的事件再來（太早重讀會問不到網頁資料）
       if (!u || u === lastUrl || tab?.status === 'loading') return;
       lastUrl = u;
-      // 只有切到繪師個人頁才換內容；切到一般網頁時「這一頁」保留原本的結果，不重新整理
-      if (isProfilePageUrl(u)) { await chrome.storage.local.set({ [TAB_KEY]: 'here' }); location.reload(); }
+      // 正在看「瀏覽」時不跳走：只記下「這一頁」過期了，等使用者自己切回「這一頁」才重讀。
+      // 正在看「這一頁」時，切到繪師個人頁才換內容；切到一般網頁保留原本的結果
+      if (current === 'here' && isProfilePageUrl(u)) location.reload();
       else hereStale = true;
     }, 400);
   };
@@ -528,13 +572,173 @@ function followTabs(): void {
   chrome.tabs.onUpdated.addListener((_id, info, tab) => { if (tab.active && (info.url || info.status === 'complete')) check(); });
 }
 
-/** 「這一頁」存了私人卡片後，收藏或搜尋分頁正在顯示的話就重畫 */
+/** 「這位繪師」分頁存了私人卡片後，收藏或搜尋分頁正在顯示的話就重畫 */
 export async function refreshPrivateViews(): Promise<void> {
   if (!byId('pnFav').hidden) await renderFav();
   if (current === 'search') await runSearch();
 }
 
+// ── 拖曳放置列：拖卡片或網頁連結進側邊欄時，底部出現可以放的目標 ──
+let dragDepth = 0;
+let dockKind: ReturnType<typeof dragKind> = null;
+
+function dockTarget(label: string, onDrop: (e: DragEvent) => Promise<void>): HTMLElement {
+  const t = el('div', 'pn-dock-t', label);
+  t.addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; t.classList.add('pn-drop'); });
+  t.addEventListener('dragleave', () => t.classList.remove('pn-drop'));
+  t.addEventListener('drop', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeDock();
+    onDrop(e).catch(err => panelToast(`沒加成功：${(err as Error).message}`)).finally(() => void refreshPrivateViews());
+  });
+  return t;
+}
+
+/** 放到網站收藏：只有網站繪師可以（私人卡片要先公開） */
+async function dropToSiteList(l: PanelList, e: DragEvent): Promise<void> {
+  const p = readCardDrag(e.dataTransfer);
+  if (p?.kind !== 'site') return;
+  let ok = 0;
+  for (const a of p.artists) {
+    if (l.artistIds.includes(a.id)) { ok++; continue; }
+    const r = await api(`/api/lists/${encodeURIComponent(l.id)}/artists/${encodeURIComponent(a.id)}`, 'PUT');
+    if (r.ok) { l.artistIds = [...l.artistIds, a.id]; ok++; } else panelToast(`沒加成功：${await errorText(r)}`);
+  }
+  if (ok) panelToast(`已加入「${l.name}」：${p.artists.map(a => a.name).join('、')}`);
+  void refreshFavBadge();
+}
+
+/** 放到私人：網站繪師存成私人卡片、網頁連結建新卡、私人卡片放進收藏夾 */
+async function dropToPrivate(listId: string | undefined, listName: string | undefined, e: DragEvent): Promise<void> {
+  const where = listName ? `「${listName}」` : '私人卡片';
+  const p = readCardDrag(e.dataTransfer);
+  if (p?.kind === 'site') {
+    const r = await siteArtistsToPrivate(p.artists, listId);
+    for (const a of p.artists) for (const x of a.accounts) privateKeys.add(normalizeUrlKey(x.url));
+    panelToast(`已存到${where}：${r.names.join('、')}${r.merged ? `（${r.merged} 張併入原本的卡）` : ''}`);
+  } else if (p?.kind === 'private') {
+    if (!listId) return;
+    const n = await privateIntoList(p.ids, listId);
+    panelToast(n ? `已放進${where}` : `本來就在${where}裡`);
+  } else {
+    const r = await urlsToPrivate(droppedUrls(e.dataTransfer), listId);
+    if (!r) { panelToast('拖進來的不是可用的網址'); return; }
+    panelToast(r.merged ? `連結已補進「${r.card.name}」` : `已新增私人卡片「${r.card.name}」，名稱可以點開修改`);
+  }
+}
+
+/** 拖到垃圾桶：刪除私人卡片。拖放容易誤觸，所以提示上給「復原」 */
+async function dropToTrash(e: DragEvent): Promise<void> {
+  const p = readCardDrag(e.dataTransfer);
+  if (p?.kind !== 'private') return;
+  const removed = await deletePrivateCards(p.ids);
+  if (!removed.length) return;
+  panelToast(`已刪除「${removed.map(c => c.name).join('、')}」`, {
+    label: '復原',
+    run: () => void restorePrivateCards(removed).then(() => { panelToast('已復原'); void refreshPrivateViews(); }),
+  });
+}
+
+/** 網址拖進來、網站模式：用網址搜尋網站上有沒有這位 */
+function findOnSite(e: DragEvent): Promise<void> {
+  const url = droppedUrls(e.dataTransfer)[0];
+  if (!url) return Promise.resolve();
+  if (current !== 'search') show('search');
+  (byId('pnQuery') as HTMLInputElement).value = url;
+  void runSearch().then(() => {
+    if (byId('pnResults').querySelector('.pn-card')) return;
+    const open = el('button', 'btn primary pn-small', '網站上沒有：打開這個頁面偵測 ↗');
+    open.type = 'button';
+    open.addEventListener('click', () => { void chrome.tabs.create({ url }); hereStale = true; show('here'); });
+    byId('pnResults').appendChild(open);
+  });
+  return Promise.resolve();
+}
+
+async function openDock(dock: HTMLElement, kind: NonNullable<ReturnType<typeof dragKind>>): Promise<void> {
+  dockKind = kind;
+  dock.textContent = '';
+  dock.hidden = false;
+  const title = kind === 'url' ? '放開來新增這個連結' : kind === 'site' ? '拖到要加入的地方' : '拖到要放進的收藏夾';
+  dock.appendChild(el('div', 'pn-dock-title', title));
+  const row = el('div', 'pn-dock-row');
+  if (mode === 'site' && kind === 'site') {
+    if (lists.length === 0) await loadLists().catch(() => 'login');
+    for (const l of lists) row.appendChild(dockTarget(`★ ${l.name}`, e => dropToSiteList(l, e)));
+  }
+  if (mode === 'site' && kind === 'url') row.appendChild(dockTarget('🔍 在網站上找這位', findOnSite));
+  if (kind !== 'private') row.appendChild(dockTarget('🔒 存成私人卡片', e => dropToPrivate(undefined, undefined, e)));
+  const folders = await loadPrivateLists().catch(() => []);
+  for (const f of folders) row.appendChild(dockTarget(`🔒 📁 ${f.name}`, e => dropToPrivate(f.id, f.name, e)));
+  if (kind === 'private' && folders.length === 0) row.appendChild(el('div', 'pn-dock-note', '還沒有私人收藏夾：在 ★ 收藏裡新增一個'));
+  if (kind === 'private') {
+    const trash = dockTarget('🗑 刪除這張卡', dropToTrash);
+    trash.classList.add('pn-dock-trash');
+    row.appendChild(trash);
+  }
+  if (dockKind !== kind) return; // 拖曳已經結束
+  dock.appendChild(row);
+}
+
+function closeDock(): void {
+  dragDepth = 0;
+  dockKind = null;
+  const dock = document.getElementById('pnDock');
+  if (dock) dock.hidden = true;
+}
+
+function setupDock(): void {
+  const dock = el('div', 'pn-dock');
+  dock.id = 'pnDock';
+  dock.hidden = true;
+  document.body.appendChild(dock);
+  document.addEventListener('dragenter', e => {
+    const kind = dragKind(e.dataTransfer);
+    if (!kind) return;
+    dragDepth++;
+    if (dock.hidden) void openDock(dock, kind);
+  });
+  document.addEventListener('dragleave', e => {
+    if (!dragKind(e.dataTransfer)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    // 拖出整個側邊欄時才收起；在元素之間移動會先進後出，計數不會歸零
+    if (dragDepth === 0) setTimeout(() => { if (dragDepth === 0) closeDock(); }, 80);
+  });
+  // 擋住瀏覽器的預設行為：網址放在空白處會讓側邊欄整頁跳去那個網址
+  document.addEventListener('dragover', e => { if (dragKind(e.dataTransfer)) e.preventDefault(); });
+  document.addEventListener('drop', e => { if (dragKind(e.dataTransfer)) e.preventDefault(); closeDock(); });
+  document.addEventListener('dragend', closeDock);
+  document.addEventListener('dl-dock-close', closeDock);
+}
+
+/** 私人卡片的「公開到網站」：蓋在整個側邊欄上的畫面，關掉後重畫私人卡片 */
+function setupPublish(): void {
+  document.addEventListener('dl-publish', e => {
+    const ids = ((e as CustomEvent<{ ids?: unknown }>).detail?.ids);
+    if (!Array.isArray(ids) || !ids.length) return;
+    const layer = el('div', 'pn-publish-layer');
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-modal', 'true');
+    document.body.appendChild(layer);
+    openPublish(layer, {
+      apiBase: API_BASE,
+      cardIds: ids.filter((x): x is string => typeof x === 'string'),
+      // 剛公開的卡要在瀏覽裡看得到：丟掉繪師清單的快取
+      onClose: () => { layer.remove(); artistsPromise = null; void chrome.storage.session.remove(ARTISTS_CACHE_KEY).finally(() => void refreshPrivateViews()); },
+    });
+  });
+}
+
 export async function initPanel(): Promise<void> {
+  // 私人卡片的失聯：在本機比對網站公開清單（不送資料）。載入後重畫私人卡片
+  void loadSiteStatus(API_BASE).then(() => refreshPrivateViews()).catch(() => { /* 讀不到就都顯示成沒有偵測 */ });
+  setupDock();
+  setupPublish();
+  // 整理頁（新分頁）改了私人卡片：側邊欄正開著的收藏面板或瀏覽結果跟著更新
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && ('privateCards' in changes || 'privateLists' in changes) && mode === 'local') void refreshPrivateViews();
+  });
   for (const t of ['here', 'search'] as const) byId(`pnTab-${t}`).addEventListener('click', () => show(t));
   byId('pnFavBtn').addEventListener('click', () => toggleFavPop());
   injectFilterCss();

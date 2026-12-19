@@ -1,8 +1,15 @@
 // 側邊欄裡的私人卡片：收藏分頁的「我的私人卡片」區、搜尋結果裡的私人卡片。
 // 全部只讀寫 chrome.storage.local，不呼叫網站。
-import { matchArtist } from '../vendor/public/search';
+import { matchArtist, normalizeUrlKey } from '../vendor/public/search';
+import { parseQuery, matchesConditions, hasConditions } from '../vendor/public/query';
+import { linkState, deadLinks, queryAccounts, toggleLinkDead } from '../shared/private-status';
+import { siteStatus } from './site-status';
 import { brandColor } from '../shared/brand-color';
-import { exportPrivate, parseImport, mergeImported, mergeImportedLists, addList, renameList, removeList, type PrivateCard, type PrivateList } from '../shared/private-cards';
+import { addList, renameList, removeList, type PrivateCard, type PrivateList } from '../shared/private-cards';
+import { setCardDrag, dragKind, droppedUrls } from '../shared/card-drag';
+import { setDragBubble } from '../shared/drag-bubble';
+import { addUrlsToCard } from './private-copy';
+import { panelToast as showToast } from './toast';
 import { loadPrivate, storePrivate, privateBytes, loadPrivateLists, storePrivateLists, loadCollapsed, storeCollapsed } from './private-store';
 
 const QUOTA_BYTES = 10 * 1024 * 1024;
@@ -85,16 +92,36 @@ export function privateCard(c: PrivateCard, repaint: () => void, lists: readonly
   const open = expanded === c.id;
   // pn-private：鎖頭＋虛線左邊框，一眼分得出是只存在這台電腦的卡片，不是網站上的
   const card = el('div', 'pn-card pn-click pn-private' + (open ? ' sel' : ''));
-  if (from !== undefined && lists.length > 0) {
-    card.draggable = true;
-    card.title = '拖到上面的收藏夾就能歸類';
-    card.addEventListener('dragstart', e => {
-      e.dataTransfer?.setData(DRAG_TYPE, JSON.stringify({ id: c.id, from }));
-      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-      card.classList.add('pn-dragging');
+  // 一律可以拖：拖到底部出現的收藏夾、或旁邊分頁的整理頁。在收藏分組裡（有 from）還能直接拖到別的分組
+  card.draggable = true;
+  card.title = '拖到收藏夾就能歸類；把網頁上的連結拖到這張卡上就補進來';
+  card.addEventListener('dragstart', e => {
+    setCardDrag(e.dataTransfer, { kind: 'private', ids: [c.id] });
+    setDragBubble(e.dataTransfer, c.name, c.avatar);
+    if (from !== undefined) e.dataTransfer?.setData(DRAG_TYPE, JSON.stringify({ id: c.id, from }));
+    card.classList.add('pn-dragging');
+  });
+  card.addEventListener('dragend', () => card.classList.remove('pn-dragging'));
+  // 網頁連結拖到這張卡上：補進這張
+  card.addEventListener('dragover', e => {
+    if (dragKind(e.dataTransfer) !== 'url') return;
+    e.preventDefault();
+    e.stopPropagation();
+    card.classList.add('pn-drop');
+  });
+  card.addEventListener('dragleave', e => { if (!card.contains(e.relatedTarget as Node)) card.classList.remove('pn-drop'); });
+  card.addEventListener('drop', e => {
+    card.classList.remove('pn-drop');
+    if (dragKind(e.dataTransfer) !== 'url') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const urls = droppedUrls(e.dataTransfer);
+    void addUrlsToCard(c.id, urls).then(r => {
+      document.dispatchEvent(new Event('dl-dock-close')); // 這次放下沒冒泡到側邊欄，請它收起放置列
+      showToast(!r ? '拖進來的不是可用的網址' : r.added ? `已補 ${r.added} 條連結到「${r.name}」` : `「${r.name}」已經有這條連結`);
+      repaint();
     });
-    card.addEventListener('dragend', () => card.classList.remove('pn-dragging'));
-  }
+  });
   card.setAttribute('role', 'button');
   card.tabIndex = 0;
   card.setAttribute('aria-expanded', String(open));
@@ -102,7 +129,11 @@ export function privateCard(c: PrivateCard, repaint: () => void, lists: readonly
   const title = el('div', 'pn-title');
   const name = el('div', 'pn-name', c.name);
   name.prepend(Object.assign(el('span', 'pn-lock', '🔒'), { title: '私人卡片：只存在這台電腦' }));
-  title.append(name, el('div', 'pn-stat', `${c.links.length} 個連結`));
+  const stat = el('div', 'pn-stat', `${c.links.length} 個連結`);
+  const dead = deadLinks(c, siteStatus(), normalizeUrlKey);
+  if (dead) stat.append(' · ', el('span', 'pn-dead-count', `${dead} 失效`));
+  if (c.publishedId) stat.append(' · 🌐 已公開');
+  title.append(name, stat);
   head.append(avatarOf(c, 40), title);
   card.appendChild(head);
   const toggle = (): void => { expanded = open ? null : c.id; confirmDelete = null; repaint(); };
@@ -123,7 +154,8 @@ export function privateCard(c: PrivateCard, repaint: () => void, lists: readonly
 
   const links = el('div', 'pn-links');
   for (const l of c.links) {
-    const row = el('div', 'pn-ln');
+    const st = linkState(l, siteStatus(), normalizeUrlKey);
+    const row = el('div', 'pn-ln' + (st.dead ? ' pn-ln-dead' : ''));
     row.style.borderLeftColor = brandColor(l.url);
     const a = el('a', 'pn-u', l.name ?? l.url.replace(/^https?:\/\/(www\.)?/, ''));
     a.href = l.url;
@@ -134,10 +166,23 @@ export function privateCard(c: PrivateCard, repaint: () => void, lists: readonly
     remove.type = 'button';
     remove.setAttribute('aria-label', `移除連結 ${l.url}`);
     remove.addEventListener('click', () => void update(c.id, x => ({ ...x, links: x.links.filter(y => y.url !== l.url) }), repaint));
-    row.append(el('span', 'pn-p', l.platformName), a, remove);
+    // 失聯：網站偵測到的只顯示標籤；其他的可以自己標或取消
+    const mark = st.source === 'site' && st.dead
+      ? el('span', 'pn-dead-tag', '網站偵測失效')
+      : Object.assign(el('button', 'pn-link-btn', st.source === 'manual' ? '取消失聯' : '標失聯'), { type: 'button', title: st.source === 'manual' ? '你標的失聯，按一下取消' : '確認這個帳號不見了就標上（只存在這台電腦）' });
+    if (mark instanceof HTMLButtonElement) mark.addEventListener('click', () => void update(c.id, x => toggleLinkDead(x, l.url, Date.now()), repaint));
+    row.append(el('span', 'pn-p', l.platformName), a);
+    if (st.source === 'manual') row.appendChild(el('span', 'pn-dead-tag', '你標的'));
+    row.append(mark, remove);
     links.appendChild(row);
   }
   card.appendChild(links);
+
+  // 公開到網站：側邊欄（panel.ts）收到事件後打開公開畫面；已公開過的變成「同步新連結」
+  const pub = el('button', 'btn primary pn-small pn-publish', c.publishedId ? '🌐 同步新連結到網站' : '🌐 公開到網站');
+  pub.type = 'button';
+  pub.addEventListener('click', () => document.dispatchEvent(new CustomEvent('dl-publish', { detail: { ids: [c.id] } })));
+  card.appendChild(pub);
 
   const row = el('div', 'pn-row');
   if (from !== undefined && lists.length > 0) {
@@ -196,43 +241,17 @@ export async function renderPrivateSection(box: HTMLElement, notice = ''): Promi
   const repaint = (msg = ''): void => { void renderPrivateSection(box, msg); };
   // 收藏分頁在私人模式只有這一區，不需要整區摺疊
   box.appendChild(el('div', 'pn-hint',
-    `${cards.length} 張 · 已用 ${(bytes / 1024).toFixed(0)} KB／${QUOTA_BYTES / 1024 / 1024} MB · 移除擴充會清空`));
+    `${cards.length} 張 · 已用 ${(bytes / 1024).toFixed(0)} KB／${QUOTA_BYTES / 1024 / 1024} MB · 移除擴充會清空，備份請到整理頁匯出`));
 
-  const tools = el('div', 'pn-row');
-  const exp = el('button', 'btn secondary pn-small', '匯出備份');
-  exp.type = 'button';
-  exp.disabled = cards.length === 0;
-  exp.addEventListener('click', () => {
-    const blob = new Blob([exportPrivate(cards, lists, Date.now())], { type: 'application/json' });
-    const a = el('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `繪師去哪了-私人卡片-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-  });
-  const file = el('input') as HTMLInputElement;
-  file.type = 'file';
-  file.accept = 'application/json,.json';
-  file.hidden = true;
-  const imp = el('button', 'btn secondary pn-small', '匯入備份');
-  imp.type = 'button';
+  // 卡片多的時候在側邊欄整理很擠：開全頁的整理頁（跟主站一樣的卡片格、拖曳歸類、多選批次）
+  const big = el('button', 'btn primary pn-small pn-manage', '在新分頁整理 ↗');
+  big.type = 'button';
+  big.addEventListener('click', () => void chrome.tabs.create({ url: chrome.runtime.getURL('manage/manage.html') }));
+  box.appendChild(big);
+
+  // 匯出／匯入備份只放在整理頁（在新分頁整理 ↗），側邊欄保持精簡
   const status = el('div', 'pn-hint');
   status.textContent = notice;
-  imp.addEventListener('click', () => file.click());
-  file.addEventListener('change', async () => {
-    const f = file.files?.[0];
-    if (!f) return;
-    try {
-      const parsed = parseImport(await f.text());
-      const merged = mergeImported(await loadPrivate(), parsed.cards);
-      const withLists = mergeImportedLists(await loadPrivateLists(), parsed.lists, merged.cards);
-      await storePrivate(withLists.cards);
-      await storePrivateLists(withLists.lists);
-      repaint(`匯入完成：新增 ${merged.added} 張、更新 ${merged.updated} 張${parsed.skipped ? `、略過 ${parsed.skipped} 張格式不對的` : ''}`);
-    } catch (err) { status.textContent = `匯入失敗：${(err as Error).message}`; }
-    file.value = '';
-  });
-  tools.append(exp, imp, file);
 
   // 新增分類
   const form = el('form', 'pn-new');
@@ -250,7 +269,7 @@ export async function renderPrivateSection(box: HTMLElement, notice = ''): Promi
       repaint();
     } catch (err) { status.textContent = (err as Error).message; }
   });
-  box.append(tools, form, status);
+  box.append(form, status);
 
   if (cards.length === 0) {
     box.appendChild(el('div', 'pn-hint', '還沒有私人卡片'));
@@ -313,7 +332,19 @@ function group(l: PrivateList | null, cards: PrivateCard[], lists: readonly Priv
 }
 
 /** 搜尋用：名稱或連結符合的私人卡片 */
+/** 側邊欄搜尋私人卡片：名稱、連結，也支援 dead:x、list: 這類條件（失聯狀態見 private-status.ts） */
 export async function searchPrivate(q: string): Promise<PrivateCard[]> {
-  const cards = await loadPrivate();
-  return cards.filter(c => matchArtist({ name: c.name, aliases: [], accounts: c.links.map(l => ({ url: l.url })) } as Parameters<typeof matchArtist>[0], q).matched);
+  const [cards, lists] = await Promise.all([loadPrivate(), loadPrivateLists()]);
+  const parsed = parseQuery(q);
+  const cond = hasConditions(parsed);
+  const names = new Map(lists.map(l => [l.id, l.name]));
+  return cards.filter(c => {
+    if (parsed.text.trim() && !matchArtist({ name: c.name, aliases: [], accounts: c.links.map(l => ({ url: l.url })) } as Parameters<typeof matchArtist>[0], parsed.text).matched) return false;
+    if (!cond) return true;
+    return matchesConditions({
+      id: c.id, name: c.name, aliases: [], avatarUrl: c.avatar ?? '', types: c.types ?? [], createdAt: c.createdAt, changedAt: c.updatedAt,
+      lists: (c.listIds ?? []).map(id => names.get(id)).filter((n): n is string => !!n),
+      accounts: queryAccounts(c, siteStatus(), normalizeUrlKey),
+    } as Parameters<typeof matchesConditions>[0], parsed);
+  });
 }

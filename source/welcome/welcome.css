@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; --bg: #f6f7fb; --card: #fff; --text: #1f2430; --muted: #5f6678; --border: #dfe3ec; --primary: #8b5cf6; --ok: #16a34a; }
+:root[data-theme="dark"] { --bg: #11141c; --card: #1a1f2b; --text: #e8ebf2; --muted: #9aa3b5; --border: #2c3344; }
+/* 還沒讀到設定前先跟系統，避免暗色使用者先閃一下白 */
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --bg: #11141c; --card: #1a1f2b; --text: #e8ebf2; --muted: #9aa3b5; --border: #2c3344; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.7 system-ui, "Noto Sans TC", sans-serif; }
+main { max-width: 720px; margin: 2.5rem auto; padding: 0 1rem; }
+header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+header img { border-radius: 12px; }
+h1 { margin: 0; font-size: 1.6rem; }
+.sub { margin: 0; color: var(--muted); }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 1.2rem 1.4rem; margin-bottom: 1rem; }
+h2 { margin: 0 0 0.6rem; font-size: 1.15rem; }
+ol, ul { margin: 0; padding-left: 1.3rem; }
+a { color: var(--primary); }
+.choice { margin: 0.9rem 0; }
+button { font: inherit; font-weight: 700; padding: 0.6rem 1.2rem; border-radius: 999px; border: 1px solid var(--primary); background: transparent; color: var(--primary); cursor: pointer; }
+button.primary { background: var(--primary); color: #fff; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.link { border: none; padding: 0; font-weight: 400; color: var(--muted); text-decoration: underline; }
+.sites { margin: 0.5rem 0 0; font-size: 0.85rem; color: var(--muted); }
+.note { margin: 0.4rem 0 0; font-size: 0.85rem; color: var(--muted); }
+.status { margin: 0.6rem 0 0.4rem; font-weight: 700; color: var(--ok); }
+.status:empty { display: none; }

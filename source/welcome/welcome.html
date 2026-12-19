@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>繪師去哪了 助手：開始使用</title>
+  <link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="../icons/icon48.png" alt="" width="48" height="48">
+      <div>
+        <h1>繪師去哪了 助手</h1>
+        <p class="sub">安裝完成！先花半分鐘看一下怎麼用。</p>
+      </div>
+    </header>
+
+    <section>
+      <h2>怎麼用</h2>
+      <ol>
+        <li>按網址列右邊的拼圖圖示，找到「繪師去哪了 助手」，按圖釘固定在工具列。</li>
+        <li>打開任一位繪師的個人頁，點工具列的圖示，右側會打開側邊欄。</li>
+        <li>側邊欄會讀出名稱、頭像和其他平台連結。右上角選「網站」加入資料庫（要先到 <a href="https://artistwhere.com" target="_blank" rel="noopener">artistwhere.com</a> 登入），或選「私人」只存在這台電腦。</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>讓側邊欄讀得到更多網站</h2>
+      <p>X、Facebook、Pixiv、Instagram、BOOTH 等網站本來就讀得到。其他網站，Chrome 只在你點圖示的當下給一次臨時權限；側邊欄開著時切到別的網站，就會出現「允許讀取這個網站」按鈕。</p>
+      <p>不想之後一個一個按，可以現在先允許：</p>
+
+      <div class="choice">
+        <button type="button" id="grantCommon" class="primary">允許常見繪師網站（推薦）</button>
+        <p class="sites" id="siteList"></p>
+      </div>
+      <div class="choice">
+        <button type="button" id="grantAll">允許所有網站</button>
+        <p class="note">之後完全不會再問。Chrome 會顯示「讀取及變更你在所有網站上的資料」，這是它對這類權限的固定說法；擴充功能實際上只在側邊欄開著、你正在看的那個分頁，讀取頁面上公開的名稱、頭像與連結，不會改動網頁。</p>
+      </div>
+      <p class="status" id="status" role="status"></p>
+      <button type="button" id="revoke" class="link" hidden>取消所有已允許的網站</button>
+    </section>
+
+    <section>
+      <h2>它會讀什麼、不會做什麼</h2>
+      <ul>
+        <li>只讀取你正在看的個人頁上公開顯示的名稱、頭像網址與連結。</li>
+        <li>不收集瀏覽紀錄，不投放廣告，不在背景掃描網頁。</li>
+        <li>「網站」模式要你按下確認才會送出；「私人」模式的卡片只存在這台瀏覽器。</li>
+      </ul>
+      <p class="note">之後想改，在側邊欄右上角 ⚙ 裡按「網站權限設定」就會回到這一頁。</p>
+    </section>
+  </main>
+  <script src="welcome.js"></script>
+</body>
+</html>

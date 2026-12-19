@@ -73,5 +73,9 @@
   },
   "side_panel": {
     "default_path": "popup/popup.html"
-  }
+  },
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ]
 }

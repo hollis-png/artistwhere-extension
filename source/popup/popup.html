@@ -22,6 +22,12 @@
       <span id="panelScaleValue" class="panel-prefs-value">100%</span>
       <button type="button" id="panelScaleUp" class="list-btn" aria-label="放大">＋</button>
       <button type="button" id="panelScaleReset" class="list-btn">還原</button>
+      <span class="panel-prefs-break"></span>
+      <span class="panel-prefs-label">主題</span>
+      <button type="button" class="list-btn" data-theme-pref="auto" aria-pressed="false" title="跟著電腦系統的亮暗設定">自動</button>
+      <button type="button" class="list-btn" data-theme-pref="light" aria-pressed="false">☀ 亮</button>
+      <button type="button" class="list-btn" data-theme-pref="dark" aria-pressed="false">🌙 暗</button>
+      <button type="button" id="btnGrantSettings" class="list-btn panel-prefs-grant">網站權限設定</button>
     </div>
 
     <div class="top-row">
@@ -30,7 +36,7 @@
     </div>
 
     <nav class="pn-nav" aria-label="側邊欄分頁">
-      <button type="button" id="pnTab-here" aria-pressed="true">這一頁</button>
+      <button type="button" id="pnTab-here" aria-pressed="true">這位繪師</button>
       <button type="button" id="pnTab-search" aria-pressed="false">瀏覽</button>
     </nav>
 
@@ -49,6 +55,12 @@
     <section id="pnPanel-here">
 
 
+
+    <div id="needsGrant" class="message-box" style="display:none">
+      <p>要先允許，擴充功能才能讀取 <strong id="grantHost"></strong></p>
+      <button type="button" id="btnGrant" class="btn primary">允許讀取這個網站</button>
+      <p id="grantHint" style="font-size:0.75rem; margin-top:0.5rem; opacity:0.75">只開放這個網域（含它的子網域），而且只在你看這個網站時讀取頁面上公開的名稱、頭像與連結。之後再來就不用再按。也可以到 ⚙ 的「網站權限設定」一次允許常見繪師網站。</p>
+    </div>
 
     <div id="notProfilePage" class="message-box" style="display:none">
       <p>未偵測到個人頁面資料</p>

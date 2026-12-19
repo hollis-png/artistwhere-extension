@@ -63,3 +63,21 @@ export function makeThumb(url: string | undefined): Promise<string | undefined> 
     img.src = url;
   });
 }
+
+/**
+ * 本站的頭像（/api/avatar/…）轉成縮圖。網站沒有給跨網域讀取的標頭，用 <img> 畫到畫布會被汙染讀不出來；
+ * 擴充對 artistwhere.com 有網站權限，用 fetch 讀圖不受這個限制，再自己縮圖。失敗就回傳 undefined（卡片顯示名字首字）。
+ */
+export async function makeThumbFromSite(url: string): Promise<string | undefined> {
+  try {
+    const r = await fetch(url, { credentials: 'omit' });
+    if (!r.ok || !(r.headers.get('content-type') ?? '').startsWith('image/')) return undefined;
+    const bmp = await createImageBitmap(await r.blob());
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = THUMB;
+    const side = Math.min(bmp.width, bmp.height);
+    canvas.getContext('2d')?.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, THUMB, THUMB);
+    bmp.close();
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch { return undefined; }
+}
